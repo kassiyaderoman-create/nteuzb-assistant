@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useRef, useState } from "react";
-import type { ChangeEvent, ReactNode } from "react";
+import type { ChangeEvent, ReactNode, SyntheticEvent } from "react";
 import { api, ApiError, hasTelegramIdentity } from "../api";
 import { navigate } from "../router";
 import { invalidate, setQueryData, useQuery } from "../query";
@@ -42,9 +42,17 @@ export function External({url, className = "btn", children}: { url: string | nul
 
 export function Img({src, alt = "", className}: { src: string | null | undefined; alt?: string; className?: string }) {
   const [failed, setFailed] = useState(false);
+  const [wide, setWide] = useState(false);
   const safe = safeHttps(src);
   if (!safe || failed) return <div className={"img-fallback " + (className ?? "")} aria-hidden="true"><span>NTE</span></div>;
-  return <img src={safe} alt={alt} className={className} loading="lazy" decoding="async" onError={() => setFailed(true)} />;
+  // Wide splash art (character standing on the right of a banner) gets the class "wide" so portrait-shaped
+  // frames can shift to where the character is instead of cropping the middle of the banner.
+  const onLoad = (event: SyntheticEvent<HTMLImageElement>) => {
+    const img = event.currentTarget;
+    setWide(img.naturalWidth > img.naturalHeight * 1.3);
+  };
+  const classes = [className, wide ? "wide" : ""].filter(Boolean).join(" ") || undefined;
+  return <img src={safe} alt={alt} className={classes} loading="lazy" decoding="async" onLoad={onLoad} onError={() => setFailed(true)} />;
 }
 
 export function PageHeader({title, subtitle, action}: { title: string; subtitle?: string; action?: ReactNode }) {
