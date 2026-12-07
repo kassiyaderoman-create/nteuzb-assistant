@@ -9,7 +9,7 @@ from apps.bot.main import Dispatcher, create_webhook_app
 from apps.bot.config import load_bot_settings
 from apps.backend.app.config import ConfigError
 from apps.backend.tests.asgi_client import AsgiClient
-from .conftest import callback, message
+from .conftest import callback, inline, message
 
 pytestmark = pytest.mark.anyio
 
@@ -18,9 +18,14 @@ async def test_start_registers_once_and_shows_full_menu(bot, telegram, app) -> N
     await bot.handle_update(message("/start"))
     welcome = telegram.last("sendMessage")
     assert "Assalomu alaykum, <b>Dilnoza</b>" in welcome["text"]
-    data = {b.get("callback_data") for b in telegram.buttons(welcome)}
+    assert "keyboard" in welcome["reply_markup"], "welcome carries the persistent keyboard, no duplicate inline menu"
+    await bot.handle_update(message("🏠 Menyu"))
+    menu = telegram.last_screen()
+    data = {b.get("callback_data") for b in telegram.buttons(menu)}
     assert {d for row in MENU for _, d in row} <= data
-    assert telegram.buttons(welcome)[0]["web_app"]["url"] == "https://miniapp.example"
+    assert telegram.buttons(menu)[0]["web_app"]["url"] == "https://miniapp.example"
+    keyboard_data = {d for row in REPLY_KEYBOARD for _, d in row}
+    assert not keyboard_data & {d for row in MENU for _, d in row}, "inline menu must not repeat the keyboard"
     await bot.handle_update(message("/start"))
     assert "Yana xush kelibsiz" in telegram.last("sendMessage")["text"]
     count = await app.state.nteuzb.db.run(lambda c: c.scalar("SELECT COUNT(*) AS n FROM users WHERE telegram_id = 9001"))
@@ -243,3 +248,36 @@ def test_bot_config_validation() -> None:
     settings = load_bot_settings({"BOT_TOKEN": "123456789:AAH" + "x9Lk2Qw8Er5Ty1Ui7Op3As6Df0Gh4Jk2Lz",
                                   "BOT_INTERNAL_SECRET": "Kx81" + "a9Fz" * 8, "MINI_APP_URL": "http://insecure"})
     assert settings.mini_app_url == "" and len(COMMANDS) >= 10
+
+
+async def test_start_deep_link_opens_the_item(bot, telegram) -> None:  # noqa: ANN001
+    await bot.handle_update(message("/start c_adler"))
+    screen = telegram.last_screen()
+    assert "Adler" in screen.get("text", screen.get("caption", ""))
+    await bot.handle_update(message("/start codes"))
+    assert "promokod" in telegram.last_screen()["text"].lower()
+    await bot.handle_update(message("/start c_../../x"))
+    assert "Assalomu alaykum" in telegram.last("sendMessage")["text"] or "Yana xush" in telegram.last("sendMessage")["text"]
+
+
+async def test_inline_mode_returns_shareable_cards(bot, telegram) -> None:  # noqa: ANN001
+    await bot.handle_update(inline("adl"))
+    answer = telegram.last("answerInlineQuery")
+    results = answer["results"]
+    adler = next(r for r in results if r["id"] == "c:adler")
+    assert adler["type"] == "article" and adler["title"] == "Adler"
+    assert "<b>Adler</b>" in adler["input_message_content"]["message_text"]
+    assert adler["reply_markup"]["inline_keyboard"][0][0]["url"] == "https://t.me/NTEUZB_assistant_bot?start=c_adler"
+    assert answer["button"]["web_app"]["url"] == "https://miniapp.example"
+    assert len({r["id"] for r in results}) == len(results) and all(len(r["id"]) <= 64 for r in results)
+    await bot.handle_update(inline(""))
+    assert telegram.last("answerInlineQuery")["results"], "empty query shows codes/characters"
+    await bot.handle_update(inline("zzqqxx"))
+    empty = telegram.last("answerInlineQuery")
+    assert empty["results"] == [] and empty["button"]["start_parameter"] == "search"
+
+
+async def test_text_search_uses_every_section(bot, telegram) -> None:  # noqa: ANN001
+    await bot.handle_update(message("umbrella"))
+    data = {b.get("callback_data") for b in telegram.buttons(telegram.last("sendMessage"))}
+    assert "a:i:arc_fork_yuren" in data
