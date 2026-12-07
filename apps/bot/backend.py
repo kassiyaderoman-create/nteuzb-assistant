@@ -75,6 +75,15 @@ class Backend:
     async def videos(self, page: int = 1, q: str | None = None) -> Any:
         return await self._call("GET", "/api/v1/videos", params={"page": page, "per_page": 6, "q": q})
 
+    async def admin_link(self, telegram_id: int, *, username: str | None = None, password: str | None = None,
+                         action: str = "login") -> Any:
+        body: dict[str, Any] = {"telegram_id": telegram_id, "action": action}
+        if password:
+            body["password"] = password
+        if username:
+            body["username"] = username
+        return await self._call("POST", "/internal/v1/admin/telegram-login", body=body, internal=True)
+
     async def search(self, q: str, limit: int = 5) -> Any:
         return await self._call("GET", "/api/v1/search", params={"q": q, "limit": limit})
 

@@ -243,6 +243,8 @@ class BotApp:
             return
         if command == "feedback":
             return await self._ask_feedback(chat_id, None)
+        if command == "admin":
+            return await self._admin(chat_id, message, text)
         if command in COMMAND_ROUTES:
             self.states.pop(chat_id, None)
             return await self._route(COMMAND_ROUTES[command], chat_id, None, user)
@@ -776,4 +778,41 @@ class BotApp:
         if not results and text:
             extra["button"] = {"text": f"«{clip(text, 30)}» topilmadi — botni ochish", "start_parameter": "search"}
         await self.tg.answer_inline_query(query["id"], results, **extra)
+
+    # ----- /admin: sign in to the admin panel from Telegram -------------------------------------------
+    async def _admin(self, chat_id: int, message: dict[str, Any], text: str) -> None:
+        """/admin -> login link if linked; /admin <password> or /admin <login> <password> links first;
+        /admin uzish -> unlink. A message with a password is deleted at once so it does not stay in the chat."""
+        args = text.split(maxsplit=1)[1].strip() if len(text.split(maxsplit=1)) > 1 else ""
+        user_id = message["from"]["id"]
+        username = password = None
+        if args.lower() in ("uzish", "chiqish", "logout"):
+            await self.api.admin_link(user_id, action="unlink")
+            await self.tg.send_message(chat_id, "🔓 Telegram hisobingiz admin paneldan uzildi.")
+            return
+        if args:
+            try:
+                await self.tg.delete_message(chat_id, message["message_id"])
+            except TelegramError:
+                pass
+            parts = args.split(maxsplit=1)
+            username, password = (parts[0], parts[1]) if len(parts) == 2 else (None, parts[0])
+        try:
+            data = await self.api.admin_link(user_id, username=username, password=password)
+        except BackendError as error:
+            replies = {
+                401: "❌ Login yoki parol noto‘g‘ri. Xabaringiz o‘chirildi.",
+                404: "🔐 Admin panelga kirish uchun: <code>/admin parol</code>\n"
+                     "(yoki <code>/admin login parol</code>). Parolli xabar darhol o‘chiriladi.",
+                429: "⏳ Juda ko‘p urinish. 15 daqiqadan keyin qayta urinib ko‘ring.",
+            }
+            await self.tg.send_message(chat_id, replies.get(error.status, ERROR_TEXT))
+            return
+        minutes = max(1, int(data.get("expires_in", 120)) // 60)
+        await self.tg.send_message(
+            chat_id,
+            f"🔐 <b>Admin panel</b> · {E(data.get('role_label', ''))}\n\nHavola {minutes} daqiqa ishlaydi va faqat bir marta "
+            "ochiladi. Keyingi safar shunchaki /admin yozing.\nUlanishni bekor qilish: <code>/admin uzish</code>",
+            reply_markup=kb([[{"text": "🔐 Admin panelga kirish", "url": data["url"]}]]),
+            link_preview_options={"is_disabled": True})
 
