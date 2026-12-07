@@ -75,6 +75,9 @@ class Backend:
     async def videos(self, page: int = 1, q: str | None = None) -> Any:
         return await self._call("GET", "/api/v1/videos", params={"page": page, "per_page": 6, "q": q})
 
+    async def search(self, q: str, limit: int = 5) -> Any:
+        return await self._call("GET", "/api/v1/search", params={"q": q, "limit": limit})
+
     async def game(self) -> Any:
         return await self._call("GET", "/api/v1/game/version")
 

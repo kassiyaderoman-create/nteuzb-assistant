@@ -21,6 +21,7 @@ class BotSettings:
     webhook_url: str
     webhook_secret: str
     port: int
+    username: str = "NTEUZB_assistant_bot"
 
 
 def load_bot_settings(env: dict[str, str] | None = None) -> BotSettings:
@@ -51,4 +52,5 @@ def load_bot_settings(env: dict[str, str] | None = None) -> BotSettings:
     return BotSettings(token=token, api_base_url=get("API_BASE_URL", "http://127.0.0.1:8000").rstrip("/"),
                        internal_secret=secret, mini_app_url=mini_app,
                        site_url=get("SITE_URL", "https://nteuzb.netlify.app").rstrip("/"), mode=mode,
-                       webhook_url=webhook_url, webhook_secret=webhook_secret, port=int(get("BOT_PORT", "8081")))
+                       webhook_url=webhook_url, webhook_secret=webhook_secret, port=int(get("BOT_PORT", "8081")),
+                       username=get("BOT_USERNAME", "NTEUZB_assistant_bot").lstrip("@"))

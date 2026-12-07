@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import html
 import logging
+import re
 import time
 from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
@@ -25,11 +26,9 @@ log = logging.getLogger("nteuzb.bot")
 TASHKENT = timezone(timedelta(hours=5))
 E = html.escape
 
+# Inline menu: only what the persistent reply keyboard (REPLY_KEYBOARD) does not already show.
 MENU = [
-    [("📰 Yangiliklar", "n:l:1"), ("🎁 Promokodlar", "p:l:active")],
-    [("🧑‍🎤 Personajlar", "c:l:1"), ("🗡 Arc katalogi", "a:l:1")],
-    [("📘 Qo‘llanmalar", "g:l:1"), ("🎬 Videoqo‘llanmalar", "v:l:1")],
-    [("🎮 O‘yin haqida", "game"), ("⭐ Sevimlilar", "fav")],
+    [("🎬 Videoqo‘llanmalar", "v:l:1"), ("🎮 O‘yin haqida", "game")],
     [("🔔 Bildirishnomalar", "s:v"), ("⚙️ Sozlamalar", "prof")],
     [("❓ Yordam", "help")],
 ]
@@ -63,6 +62,20 @@ COMMANDS = [("start", "Botni ishga tushirish"), ("menu", "Asosiy menyu"), ("news
 COMMAND_ROUTES = {"menu": "menu", "news": "n:l:1", "codes": "p:l:active", "characters": "c:l:1", "arcs": "a:l:1",
                   "guides": "g:l:1", "videos": "v:l:1", "favorites": "fav", "settings": "s:v", "help": "help",
                   "about": "game", "profile": "prof"}
+
+START_PAYLOADS = {"c": "c:i:", "a": "a:i:", "g": "g:i:", "n": "n:i:", "v": "v:i:"}
+PAYLOAD_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def start_route(payload: str) -> str | None:
+    """'c_adler' -> 'c:i:adler'; 'codes' -> active promo codes; anything else -> None."""
+    if payload == "codes":
+        return "p:l:active"
+    prefix, _, item_id = payload.partition("_")
+    if prefix in START_PAYLOADS and item_id and PAYLOAD_RE.match(payload):
+        return START_PAYLOADS[prefix] + item_id
+    return None
+
 
 ERROR_TEXT = "⚠️ Ma’lumotni hozir yuklab bo‘lmadi. Birozdan keyin qayta urinib ko‘ring."
 NOT_FOUND_TEXT = "Bu ma’lumot topilmadi yoki o‘chirilgan."
@@ -133,11 +146,13 @@ class Throttle:
 
 
 class BotApp:
-    def __init__(self, telegram: Any, backend: Backend, mini_app_url: str = "", site_url: str = "") -> None:
+    def __init__(self, telegram: Any, backend: Backend, mini_app_url: str = "", site_url: str = "",
+                 bot_username: str = "NTEUZB_assistant_bot") -> None:
         self.tg = telegram
         self.api = backend
         self.mini_app_url = mini_app_url
         self.site_url = site_url
+        self.bot_username = bot_username.lstrip("@")
         self.throttle = Throttle()
         self.states: dict[int, tuple[str, float]] = {}   # chat_id -> (state, expires); single-process FSM
         self.known: dict[int, tuple[bool, float]] = {}  # telegram_id -> (is_blocked, checked_at)
@@ -147,6 +162,8 @@ class BotApp:
         try:
             if "callback_query" in update:
                 await self._on_callback(update["callback_query"])
+            elif "inline_query" in update:
+                await self._on_inline_query(update["inline_query"])
             elif "message" in update and update["message"].get("chat", {}).get("type") == "private":
                 await self._on_message(update["message"])
         except TelegramError as error:
@@ -211,6 +228,13 @@ class BotApp:
             return
         if command == "start":
             self.states.pop(chat_id, None)
+            parts = text.split(maxsplit=1)
+            route = start_route(parts[1].strip()) if len(parts) > 1 else None
+            if route:  # opened from a shared card: show that item right away
+                await self.tg.send_message(chat_id, "⌨️ Pastdagi tugmalar orqali istalgan bo‘limga o‘ting.",
+                                           reply_markup=reply_keyboard())
+                await self._route(route, chat_id, None, user)
+                return
             await self._welcome(chat_id, user, is_new)
             return
         if command == "cancel":
@@ -246,10 +270,10 @@ class BotApp:
         intro = (f"Assalomu alaykum, <b>{name}</b>! 👋\n\n" if is_new else f"Yana xush kelibsiz, <b>{name}</b>! 👋\n\n")
         text = (intro + "<b>NTEUZB Assistant</b> — Neverness to Everness o‘yinchilari uchun o‘zbekcha yordamchi.\n\n"
                 "Bu yerda yangiliklar, tasdiqlangan promokodlar, personajlar, Arc katalogi, qo‘llanmalar va videolar bor. "
-                "Sevimlilaringizni saqlang va yangi promokodlar haqida birinchi bo‘lib xabar oling.")
-        await self.tg.send_message(chat_id, "⌨️ Pastdagi tugmalar orqali istalgan bo‘limga bir bosishda o‘ting.",
-                                   reply_markup=reply_keyboard())
-        await self.tg.send_message(chat_id, text, reply_markup=self._menu_markup())
+                "Sevimlilaringizni saqlang va yangi promokodlar haqida birinchi bo‘lib xabar oling.\n\n"
+                "⌨️ Bo‘limlar pastdagi tugmalarda. Videolar, sozlamalar va yordam — «🏠 Menyu»da. "
+                "Istalgan chatda <code>@" + E(self.bot_username) + " Adler</code> deb yozib, kartochkani do‘stlarga ulashing.")
+        await self.tg.send_message(chat_id, text, reply_markup=reply_keyboard())
 
     def _menu_markup(self) -> dict[str, Any]:
         rows = [[btn(text, data) for text, data in row] for row in MENU]
@@ -286,7 +310,8 @@ class BotApp:
             if data == "noop":
                 return None
             if section == "menu":
-                await self._show(chat_id, message_id, "🏠 <b>Asosiy menyu</b>\n\nKerakli bo‘limni tanlang.", self._menu_markup())
+                await self._show(chat_id, message_id, "🏠 <b>Menyu</b>\n\nAsosiy bo‘limlar pastdagi tugmalarda. Bu yerda qolganlari:",
+                             self._menu_markup())
             elif section == "n":
                 await (self._news_list(chat_id, message_id, int(parts[2]), parts[3] if len(parts) > 3 else "", user)
                        if parts[1] == "l" else self._news_item(chat_id, message_id, parts[2], user))
@@ -665,14 +690,90 @@ class BotApp:
             await self.tg.send_message(chat_id, "Qidirish uchun kamida 2 ta harf yozing.", reply_markup=self._menu_markup())
             return
         try:
-            characters, arcs, guides = (await self.api.characters(1, query))["items"][:4], \
-                (await self.api.arcs(1, query))["items"][:4], (await self.api.guides(1, None, query))["items"][:4]
+            found = (await self.api.search(query, 4))["results"]
         except BackendError:
             await self.tg.send_message(chat_id, ERROR_TEXT, reply_markup=kb([back()]))
             return
-        rows = [[btn("🧑‍🎤 " + c["name"], "c:i:" + c["id"])] for c in characters]
-        rows += [[btn("🗡 " + a["name"], "a:i:" + a["id"])] for a in arcs]
-        rows += [[btn("📘 " + clip(g["title"], 40), "g:i:" + g["id"])] for g in guides if len(("g:i:" + g["id"]).encode()) <= 64]
+        rows = [[{"text": f"🎁 {p['code']}", "copy_text": {"text": p["code"]}}] for p in found.get("promocodes", [])]
+        rows += [[btn("🧑‍🎤 " + c["name"], "c:i:" + c["id"])] for c in found.get("characters", [])]
+        rows += [[btn("🗡 " + a["name"], "a:i:" + a["id"])] for a in found.get("arcs", [])]
+        rows += [[btn("📘 " + clip(g["title"], 40), "g:i:" + g["id"])] for g in found.get("guides", [])
+                 if len(("g:i:" + g["id"]).encode()) <= 64]
+        rows += [[btn("📰 " + clip(n["title"], 40), "n:i:" + n["id"])] for n in found.get("news", [])]
         text_out = (f"🔍 «{E(query)}» bo‘yicha natijalar:" if rows else
                     f"🔍 «{E(query)}» bo‘yicha hech narsa topilmadi. Nomning inglizcha yozilishini sinab ko‘ring.")
         await self.tg.send_message(chat_id, text_out, reply_markup=kb([*rows, back()]))
+
+    # ----- inline mode: "@NTEUZB_assistant_bot adler" in any chat --------------------------------------
+    def _share_button(self, payload: str, text: str = "📱 Botda ochish") -> list[dict[str, Any]]:
+        if not PAYLOAD_RE.match(payload):
+            return []
+        return [{"text": text, "url": f"https://t.me/{self.bot_username}?start={payload}"}]
+
+    def _article(self, result_id: str, title: str, description: str, body: str, *, thumb: str | None = None,
+                 preview: str | None = None, buttons: list[list[dict[str, Any]]] | None = None) -> dict[str, Any]:
+        content: dict[str, Any] = {"message_text": clip(body, 4096), "parse_mode": "HTML"}
+        if preview and preview.startswith("https://"):
+            content["link_preview_options"] = {"url": preview, "prefer_large_media": True, "show_above_text": True}
+        else:
+            content["link_preview_options"] = {"is_disabled": True}
+        result: dict[str, Any] = {"type": "article", "id": result_id[:64], "title": clip(title, 120),
+                                  "description": clip(description, 200), "input_message_content": content}
+        if thumb and thumb.startswith("https://"):
+            result["thumbnail_url"] = thumb
+        rows = [row for row in (buttons or []) if row]
+        if rows:
+            result["reply_markup"] = {"inline_keyboard": rows}
+        return result
+
+    def _promo_article(self, item: dict[str, Any]) -> dict[str, Any]:
+        expiry = f"{fmt_date(item['expiry'])} gacha" if item.get("expiry") else "muddati ko‘rsatilmagan"
+        body = (f"🎁 <b>Neverness to Everness promokodi</b>\n\n<code>{E(item['code'])}</code>\n{expiry}\n\n"
+                "O‘yinda: <i>Sozlamalar → Promokod</i>. Kodni bosib nusxalang.")
+        return self._article("p:" + item["code"], f"🎁 {item['code']}", f"Promokod · {expiry}", body,
+                             buttons=[self._share_button("codes", "🎁 Barcha promokodlar")])
+
+    async def _inline_results(self, query: str) -> list[dict[str, Any]]:
+        if len(query) < 2:  # empty query: active codes first, then a few characters
+            codes = (await self.api.promocodes("active"))["items"][:10]
+            characters = (await self.api.characters(1))["items"][:8]
+            groups = {"promocodes": codes, "characters": characters, "arcs": [], "guides": [], "news": []}
+        else:
+            groups = (await self.api.search(query, 5))["results"]
+        results = [self._promo_article(item) for item in groups.get("promocodes", [])]
+        for c in groups.get("characters", []):
+            meta = " · ".join(x for x in (f"{c['rank']} daraja" if c.get("rank") else "", c.get("element") or "") if x)
+            body = f"🧑‍🎤 <b>{E(c['name'])}</b>\n{E(meta)}\n\nProfil, jihozlash va Arc tavsiyalari — NTEUZB Assistant’da."
+            results.append(self._article("c:" + c["id"], c["name"], meta or "Personaj", body, thumb=c.get("image"),
+                                         preview=c.get("image"), buttons=[self._share_button("c_" + c["id"])]))
+        for a in groups.get("arcs", []):
+            meta = " · ".join(x for x in (f"{a['rank']} daraja" if a.get("rank") else "", a.get("arc_type") or "") if x)
+            body = f"🗡 <b>{E(a['name'])}</b>\n{E(meta)}\n\nKimga mos va xususiyatlari — NTEUZB Assistant’da."
+            results.append(self._article("a:" + a["id"], "🗡 " + a["name"], meta or "Arc", body, thumb=a.get("image"),
+                                         buttons=[self._share_button("a_" + a["id"])]))
+        for g in groups.get("guides", []):
+            body = f"📘 <b>{E(g['title'])}</b>\n\n{E(clip(g.get('description') or '', 300))}"
+            results.append(self._article("g:" + g["id"], "📘 " + g["title"], g.get("category_label") or "Qo‘llanma", body,
+                                         thumb=g.get("image"), buttons=[self._share_button("g_" + g["id"])]))
+        for n in groups.get("news", []):
+            body = f"📰 <b>{E(n['title'])}</b>\n<i>{fmt_date(n['date'])}</i>\n\n{E(clip(n.get('description') or '', 300))}"
+            results.append(self._article("n:" + n["id"], "📰 " + n["title"], fmt_date(n["date"]), body, thumb=n.get("image"),
+                                         preview=n.get("image"), buttons=[[url_btn("🔗 Manba", n.get("url"))] if url_btn(
+                                             "x", n.get("url")) else [], self._share_button("n_" + n["id"])]))
+        return results[:50]
+
+    async def _on_inline_query(self, query: dict[str, Any]) -> None:
+        user, text = query.get("from") or {}, (query.get("query") or "").strip()[:80]
+        if not user.get("id") or not self.throttle.allow(user["id"]):
+            return
+        try:
+            results = await self._inline_results(text)
+        except BackendError:
+            results = []
+        extra: dict[str, Any] = {"cache_time": 300}
+        if self.mini_app_url:
+            extra["button"] = {"text": "📱 Mini App’ni ochish", "web_app": {"url": self.mini_app_url}}
+        if not results and text:
+            extra["button"] = {"text": f"«{clip(text, 30)}» topilmadi — botni ochish", "start_parameter": "search"}
+        await self.tg.answer_inline_query(query["id"], results, **extra)
+

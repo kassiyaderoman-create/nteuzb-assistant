@@ -24,7 +24,7 @@ from .config import BotSettings, load_bot_settings
 from .handlers import COMMANDS, BotApp
 
 log = logging.getLogger("nteuzb.bot")
-ALLOWED_UPDATES = ["message", "callback_query"]
+ALLOWED_UPDATES = ["message", "callback_query", "inline_query"]
 
 
 class Dispatcher:
@@ -74,7 +74,8 @@ async def configure(telegram: TelegramApi, settings: BotSettings) -> None:
 
 async def run_polling(settings: BotSettings) -> None:
     telegram = TelegramApi(settings.token)
-    bot = BotApp(telegram, Backend(settings.api_base_url, settings.internal_secret), settings.mini_app_url, settings.site_url)
+    bot = BotApp(telegram, Backend(settings.api_base_url, settings.internal_secret), settings.mini_app_url, settings.site_url,
+                 settings.username)
     dispatcher = Dispatcher(bot)
     await telegram.call("deleteWebhook", {"drop_pending_updates": False})
     await configure(telegram, settings)
@@ -100,7 +101,7 @@ def create_webhook_app(settings: BotSettings, bot: BotApp | None = None, telegra
                        register: bool = True) -> Starlette:
     telegram = telegram or TelegramApi(settings.token)
     bot = bot or BotApp(telegram, Backend(settings.api_base_url, settings.internal_secret), settings.mini_app_url,
-                        settings.site_url)
+                        settings.site_url, settings.username)
     dispatcher = Dispatcher(bot)
     group_holder: dict[str, Any] = {}
 
