@@ -293,11 +293,12 @@ async def test_admin_command_links_deletes_password_and_gives_one_time_link(bot,
     await bot.handle_update(message(f"/admin {ADMIN_PASSWORD}"))
     sent = telegram.last("sendMessage")
     assert ADMIN_PASSWORD not in sent["text"]
-    link = sent["reply_markup"]["inline_keyboard"][0][0]["url"]
-    assert "/api/v1/admin/telegram-login?t=" in link and "SuperAdmin" in sent["text"]
+    rows = sent["reply_markup"]["inline_keyboard"]
+    assert rows[0][0]["web_app"]["url"].endswith("/admin-panel/"), "opens inside Telegram"
+    assert "/api/v1/admin/telegram-login?t=" in rows[1][0]["url"] and "SuperAdmin" in sent["text"]
     deletes = sum(1 for name, _ in telegram.calls if name == "deleteMessage")
     await bot.handle_update(message("/admin"))
-    assert "telegram-login?t=" in telegram.last("sendMessage")["reply_markup"]["inline_keyboard"][0][0]["url"]
+    assert "telegram-login?t=" in telegram.last("sendMessage")["reply_markup"]["inline_keyboard"][1][0]["url"]
     assert sum(1 for name, _ in telegram.calls if name == "deleteMessage") == deletes, "bare /admin is not deleted"
     await bot.handle_update(message("/admin uzish"))
     assert "uzildi" in telegram.last("sendMessage")["text"]
