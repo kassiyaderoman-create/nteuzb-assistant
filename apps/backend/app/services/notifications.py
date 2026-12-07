@@ -79,6 +79,22 @@ def enqueue_for_user(conn: Conn, user_id: int, kind: str, dedup_key: str, title:
     return cursor.rowcount > 0
 
 
+def enqueue_groups(conn: Conn, flag: str, kind: str, dedup_key: str, title: str, body: str, url: str | None,
+                   image_url: str | None = None) -> int:
+    """Queue one announcement per active group that wants this kind (flag: announce_promos / announce_news)."""
+    column = {"announce_promos": "announce_promos", "announce_news": "announce_news"}[flag]  # whitelist
+    now = utcnow()
+    before = int(conn.scalar("SELECT COUNT(*) AS n FROM group_notifications WHERE dedup_key = ?", (dedup_key,)) or 0)
+    conn.execute(
+        "INSERT INTO group_notifications (chat_id, kind, dedup_key, title, body, url, image_url, status, next_attempt_at, "
+        "created_at) SELECT g.chat_id, CAST(? AS TEXT), CAST(? AS TEXT), CAST(? AS TEXT), CAST(? AS TEXT), CAST(? AS TEXT), "
+        f"CAST(? AS TEXT), 'pending', CAST(? AS TEXT), CAST(? AS TEXT) FROM group_chats g WHERE g.is_active = 1 AND g.{column} = 1 "
+        "ON CONFLICT (chat_id, dedup_key) DO NOTHING",
+        (kind, dedup_key, title, body, url, image_url, now, now))
+    after = int(conn.scalar("SELECT COUNT(*) AS n FROM group_notifications WHERE dedup_key = ?", (dedup_key,)) or 0)
+    return after - before
+
+
 def render_message(title: str, body: str, url: str | None) -> tuple[str, dict[str, Any] | None]:
     text = f"<b>{html.escape(title)}</b>"
     if body:
@@ -123,11 +139,16 @@ async def detect_new_content(db: Database, content: ContentService, freshness_da
                     audience = "updates" if item["category"] in ("update", "maintenance") else "news"
                     queued += enqueue(conn, audience, "news", f"news:{key}", item["title"], item["description"][:600],
                                       item["url"], item.get("image"))
+                    queued += enqueue_groups(conn, "announce_news", "news", f"news:{key}", "📰 " + item["title"],
+                                             item["description"][:600], item["url"], item.get("image"))
                 else:
                     expiry = f"Amal qilish muddati: {item['expiry']} (Toshkent vaqti)" if item["expiry"] else \
                         "Amal qilish muddati ko‘rsatilmagan."
                     queued += enqueue(conn, "promocodes", "promocode", f"promo:{key}", f"Yangi promokod: {item['code']}",
                                       expiry, item["source_url"])
+                    queued += enqueue_groups(conn, "announce_promos", "promocode", f"promo:{key}",
+                                             f"🎁 Yangi promokod: {item['code']}",
+                                             expiry + "\nO‘yinda: Sozlamalar → Promokod.", item["source_url"])
         return {"queued": queued, "new_items": new_items}
 
     return await db.run(work)
@@ -233,9 +254,60 @@ class Sender:
         return "sent", 0.0
 
 
+class GroupSender(Sender):
+    """Same pacing and retry rules as Sender, for group announcements; a group that removed the bot is deactivated."""
+
+    async def send_batch(self, limit: int = 50) -> dict[str, int]:
+        rows = await self.db.run(lambda c: c.all(
+            "SELECT n.* FROM group_notifications n JOIN group_chats g ON g.chat_id = n.chat_id "
+            "WHERE n.status = 'pending' AND n.next_attempt_at <= ? AND g.is_active = 1 ORDER BY n.id LIMIT ?",
+            (utcnow(), limit)))
+        result = {"sent": 0, "failed": 0, "skipped": 0, "retry": 0}
+        for row in rows:
+            outcome, pause = await self._send_group(row)
+            result[outcome] += 1
+            await self.sleep(max(self.interval, pause))
+        return result
+
+    async def _send_group(self, row: dict[str, Any]) -> tuple[str, float]:
+        text, markup = render_message(row["title"], row["body"], row["url"])
+        try:
+            if row["image_url"] and row["image_url"].startswith("https://") and len(text) <= 1024:
+                await self.telegram.send_photo(row["chat_id"], row["image_url"], text, reply_markup=markup)
+            else:
+                await self.telegram.send_message(row["chat_id"], text, reply_markup=markup)
+        except TelegramError as error:
+            if error.is_rate_limited:
+                wait = error.retry_after or 5.0
+                await self.db.run(lambda c: c.execute("UPDATE group_notifications SET next_attempt_at = ? WHERE id = ?",
+                                                      (iso(now_dt() + timedelta(seconds=wait)), row["id"])))
+                return "retry", wait
+            gone_words = ("rights", "upgraded to a supergroup", "kicked", "not a member", "chat not found")
+            if error.is_blocked or any(word in error.description.lower() for word in gone_words):
+                def gone(conn: Conn) -> None:  # kicked, chat deleted, no rights to write: stop announcing there
+                    conn.execute("UPDATE group_notifications SET status = 'skipped', last_error = ? WHERE id = ?",
+                                 (str(error)[:300], row["id"]))
+                    conn.execute("UPDATE group_chats SET is_active = 0, updated_at = ? WHERE chat_id = ?",
+                                 (utcnow(), row["chat_id"]))
+                await self.db.run(gone)
+                return "skipped", 0.0
+            attempts = row["attempts"] + 1
+            status = "failed" if attempts >= MAX_ATTEMPTS else "pending"
+            await self.db.run(lambda c: c.execute(
+                "UPDATE group_notifications SET status = ?, attempts = ?, last_error = ?, next_attempt_at = ? WHERE id = ?",
+                (status, attempts, str(error)[:300], iso(now_dt() + timedelta(seconds=min(3600, 30 * 2 ** attempts))),
+                 row["id"])))
+            return ("failed" if status == "failed" else "retry"), 0.0
+        await self.db.run(lambda c: c.execute(
+            "UPDATE group_notifications SET status = 'sent', sent_at = ?, attempts = attempts + 1 WHERE id = ?",
+            (utcnow(), row["id"])))
+        return "sent", 0.0
+
+
 async def worker_loop(db: Database, content: ContentService, telegram: TelegramApi | None, poll_seconds: int,
                       rate_per_second: float) -> None:  # pragma: no cover - long-running loop; parts are tested
     sender = Sender(db, telegram, rate_per_second) if telegram else None
+    group_sender = GroupSender(db, telegram, rate_per_second) if telegram else None
     last_poll = 0.0
     while True:
         try:
@@ -249,6 +321,8 @@ async def worker_loop(db: Database, content: ContentService, telegram: TelegramA
                 await db.run(start_due_broadcasts)
                 if sender:
                     await sender.send_batch()
+                if group_sender:
+                    await group_sender.send_batch()
         except Exception:  # noqa: BLE001 - keep the worker alive, log the failure
             log.exception("Notification worker iteration failed")
         await anyio.sleep(2)
