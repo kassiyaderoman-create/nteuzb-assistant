@@ -35,6 +35,12 @@ export interface Video {
   id: string; youtube_id: string; title: string; description: string; url: string; thumbnail: string;
   category: string; category_label: string; origin: string;
 }
+export interface SearchResults {
+  query: string;
+  results: { characters: CatalogItem[]; arcs: CatalogItem[]; guides: Guide[]; news: News[]; promocodes: Promo[]; videos: Video[] };
+  counts: { characters: number; arcs: number; guides: number; news: number; promocodes: number; videos: number };
+  total: number;
+}
 export interface Banner { title: string; description?: string; url: string; image: string | null; start: string; end: string; status: string }
 export interface Game { version: string | null; active_banners: Banner[]; banners: Banner[] }
 export interface Preferences { news: boolean; promocodes: boolean; updates: boolean; announcements: boolean; updated_at?: string }

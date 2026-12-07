@@ -7,7 +7,7 @@ const patterns: [string, RegExp][] = [
   ["home", /^\/$/], ["news", /^\/news$/], ["newsItem", /^\/news\/([^/]+)$/], ["promos", /^\/promos$/],
   ["characters", /^\/characters$/], ["character", /^\/characters\/([^/]+)$/], ["arcs", /^\/arcs$/], ["arc", /^\/arcs\/([^/]+)$/],
   ["guides", /^\/guides$/], ["guide", /^\/guides\/([^/]+)$/], ["videos", /^\/videos$/], ["favorites", /^\/favorites$/],
-  ["notifications", /^\/notifications$/], ["profile", /^\/profile$/], ["settings", /^\/settings$/],
+  ["notifications", /^\/notifications$/], ["profile", /^\/profile$/], ["settings", /^\/settings$/], ["search", /^\/search$/],
 ];
 
 // Telegram opens a Mini App with its launch parameters in the hash (#tgWebAppData=...&tgWebAppVersion=...).

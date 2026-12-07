@@ -10,6 +10,7 @@ import { Promos } from "./pages/Promos";
 import { ArcDetail, Arcs, CharacterDetail, Characters } from "./pages/Catalog";
 import { GuideDetail, Guides, Videos } from "./pages/Learn";
 import { Favorites, Notifications, Profile, Settings } from "./pages/Account";
+import { Search } from "./pages/Search";
 
 const NAV = [
   ["/", "home", "Uy", "⌂"], ["/news", "news", "Yangiliklar", "✉"], ["/characters", "characters", "Personajlar", "☺"],
@@ -52,6 +53,7 @@ function Screen() {
     case "notifications": return <Notifications />;
     case "profile": return <Profile />;
     case "settings": return <Settings />;
+    case "search": return <Search route={route} />;
     default:
       return <div className="state"><p className="state-title">Sahifa topilmadi</p><a className="btn primary" href="#/">Bosh sahifa</a></div>;
   }

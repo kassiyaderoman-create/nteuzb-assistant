@@ -2,7 +2,7 @@
 // the token lives in memory only (never localStorage). On 401 it re-authenticates once.
 import { initData } from "./telegram";
 import type { ArcDetail, CatalogItem, CharacterDetail, Favorite, FavoriteType, Game, Guide, News, Notification, Page,
-  Preferences, Promo, User, Video } from "./types";
+  Preferences, Promo, SearchResults, User, Video } from "./types";
 
 export class ApiError extends Error {
   constructor(public status: number, public code: string, message: string) { super(message); }
@@ -99,6 +99,7 @@ export const api = {
   guide: (id: string) => raw<Guide>("/api/v1/guides/" + encodeURIComponent(id)),
   videos: (p: { page?: number; q?: string; category?: string; per_page?: number }) => raw<Page<Video>>("/api/v1/videos" + qs(p)),
   game: () => raw<Game>("/api/v1/game/version"),
+  search: (q: string, limit = 6) => raw<SearchResults>("/api/v1/search" + qs({q, limit})),
 
   me: () => authed<User & { preferences: Preferences; favorites_count: number }>("/api/v1/users/me"),
   deleteAccount: () => authed<{ deleted: boolean }>("/api/v1/users/me", {method: "DELETE"}),

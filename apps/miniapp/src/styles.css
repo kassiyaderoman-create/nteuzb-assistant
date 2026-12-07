@@ -120,6 +120,10 @@ p { margin: 0; }
 /* cards & lists */
 .card { padding: 16px; border-radius: var(--radius); background: var(--surface); border: 1px solid var(--line); display: grid; gap: 10px; }
 .card.list { padding: 4px 0; gap: 0; }
+.grow { flex: 1; min-width: 0; }
+.search-entry { display: flex; align-items: center; gap: 10px; height: 46px; padding: 0 14px; border-radius: 14px;
+  border: 1px solid var(--line); background: var(--surface); color: var(--muted); }
+.search-entry:active { border-color: var(--blue); }
 .section-head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 10px; }
 .more { color: var(--cyan); font-size: .85rem; font-weight: 650; }
 .row-card { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; margin-bottom: 8px;
