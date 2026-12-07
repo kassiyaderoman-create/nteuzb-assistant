@@ -51,7 +51,7 @@ async function api(path, {method = "GET", body, raw = false} = {}) {
   if (raw && response.ok) return response;
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    if (response.status === 401 && path !== "/login") { state.session = null; render(); }
+    if (response.status === 401 && path !== "/login" && path !== "/telegram-webapp") { state.session = null; render(); }
     const error = data.error || {};
     const details = Array.isArray(error.details) ? " (" + error.details.map(d => d.field + ": " + d.message).join("; ") + ")" : "";
     throw new ApiError(response.status, error.code, (error.message || "Xato yuz berdi.") + details);
@@ -118,6 +118,7 @@ function loginView() {
     h("div", {class: "brand"}, "nte", h("b", {}, "uzb")),
     h("h1", {}, "Boshqaruv markazi"),
     h("p", {class: "muted"}, "Saytning /admin paroli bilan kiring. Shaxsiy hisob bo‘lsa, login bilan kiring."),
+    state.telegramNotice ? h("div", {class: "notice error", role: "alert"}, state.telegramNotice) : null,
     message,
     h("label", {class: "row"}, named, "Shaxsiy admin hisobi bilan kirish"),
     userLabel,
@@ -542,7 +543,20 @@ async function render() {
   catch (error) { if (state.session) notice(root, "error", error.message); }
 }
 
+// Opened from the bot's web_app button: Telegram's signed initData signs a linked admin in automatically.
+const telegram = window.Telegram && window.Telegram.WebApp;
+state.telegramNotice = "";
+
 (async () => {
   try { state.session = await api("/session"); } catch { state.session = null; }
+  if (!state.session && telegram && telegram.initData) {
+    telegram.ready();
+    telegram.expand();
+    try {
+      state.session = await api("/telegram-webapp", {method: "POST", body: {init_data: telegram.initData}});
+    } catch (error) {
+      state.telegramNotice = error.message;
+    }
+  }
   render();
 })();
