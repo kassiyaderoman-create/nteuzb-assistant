@@ -96,3 +96,29 @@ async def test_bad_tokens_show_expired_page(client) -> None:  # noqa: ANN001
     assert (await browser.get("/api/v1/admin/telegram-login?t=short")).status == 400
     body, headers = form("x" * 43)
     assert (await browser.request("POST", "/api/v1/admin/telegram-login", body=body, headers=headers)).status == 400
+
+
+async def test_admin_panel_opened_inside_telegram_signs_in_linked_admin(client) -> None:  # noqa: ANN001
+    import json as jsonlib
+    import time
+
+    from apps.backend.app.security.telegram_auth import sign_init_data
+    token = client.app.state.nteuzb.settings.bot_token
+
+    def init_data(user_id: int, age: int = 0) -> str:
+        return sign_init_data({"auth_date": str(int(time.time()) - age), "query_id": "AAE",
+                               "user": jsonlib.dumps({"id": user_id, "first_name": "Admin"})}, token)
+
+    browser = AsgiClient(client.app)
+    unlinked = await browser.post("/api/v1/admin/telegram-webapp", json={"init_data": init_data(5101)})
+    assert unlinked.status == 403 and unlinked.json()["error"]["code"] == "not_linked"
+    await client.post(URL, json={"telegram_id": 5101, "password": ADMIN_PASSWORD}, headers=bot(client))
+    forged = await browser.post("/api/v1/admin/telegram-webapp", json={"init_data": init_data(5101) + "x"})
+    assert forged.status == 401
+    stale = await browser.post("/api/v1/admin/telegram-webapp", json={"init_data": init_data(5101, age=7200)})
+    assert stale.status == 401
+    ok = await browser.post("/api/v1/admin/telegram-webapp", json={"init_data": init_data(5101)})
+    assert ok.status == 200 and ok.json()["role"] == "superadmin" and ok.json()["csrf_token"]
+    assert (await browser.get("/api/v1/admin/session")).json()["role"] == "superadmin"
+    page = await browser.get("/admin-panel/")
+    assert "https://telegram.org" in page.headers["content-security-policy"]
