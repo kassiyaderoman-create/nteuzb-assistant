@@ -400,8 +400,7 @@ async def test_group_reply_flow_arc_search_guides_and_game(bot, telegram) -> Non
     await bot.handle_update(reply_to_bot("Adler", prompt))
     card = telegram.last("sendMessage")
     assert "<b>Adler</b>" in card["text"] and "Jihozlash tavsiyasi" in card["text"]
-    preview = card["link_preview_options"]  # the test site serves http://, production https:// (shown above the text)
-    assert preview.get("url", "").endswith("adler.webp") or preview == {"is_disabled": True}
+    assert "Ko‘rsatilmagan".lower() not in card["text"].lower()
     before = len(telegram.calls)
     await bot.handle_update(reply_to_bot("Adler", "some other bot text"))
     await bot.handle_update(group_message("Adler"))
@@ -421,3 +420,13 @@ async def test_group_reply_flow_arc_search_guides_and_game(bot, telegram) -> Non
     assert "1.5" in telegram.last("sendMessage")["text"]
     await bot.handle_update(group_message("/yordam"))
     assert "/arc Umbrella" in telegram.last("sendMessage")["text"]
+
+
+async def test_cards_are_sent_as_portrait_photos(bot, telegram) -> None:  # noqa: ANN001
+    bot.media_base = "https://api.example"  # production serves the API over https
+    await bot.handle_update(group_message("/personaj Adler"))
+    photo = telegram.last("sendPhoto")
+    assert photo["photo"] == "https://api.example/api/v1/media/character/adler.jpg"
+    assert "<b>Adler</b>" in photo["caption"] and len(photo["caption"]) <= 1024
+    await bot.handle_update(callback("c:i:adler"))
+    assert telegram.last("sendPhoto")["photo"].endswith("/media/character/adler.jpg")
