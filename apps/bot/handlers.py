@@ -18,7 +18,7 @@ import time
 from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from shared.telegram_api import TelegramError
 from .backend import Backend, BackendError
@@ -66,6 +66,12 @@ COMMAND_ROUTES = {"menu": "menu", "news": "n:l:1", "codes": "p:l:active", "chara
 
 START_PAYLOADS = {"c": "c:i:", "a": "a:i:", "g": "g:i:", "n": "n:i:", "v": "v:i:"}
 PAYLOAD_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def has_value(value: str | None) -> bool:
+    """False for placeholders like 'Manbada … ko‘rsatilmagan' that tell the reader nothing."""
+    text = (value or "").strip().lower().replace("'", "‘").replace("’", "‘")
+    return bool(text) and "ko‘rsatilmagan" not in text and text not in ("—", "-", "noma‘lum")
 
 
 def start_route(payload: str) -> str | None:
@@ -183,6 +189,7 @@ class BotApp:
         self.mini_app_url = mini_app_url
         self.site_url = site_url
         self.bot_username = bot_username.lstrip("@")
+        self.media_base = getattr(backend, "base", "")  # public API origin serving share-card pictures
         self.throttle = Throttle()
         self.states: dict[int, tuple[str, float]] = {}   # chat_id -> (state, expires); single-process FSM
         self.admin_drafts: dict[int, dict[str, str]] = {}  # chat_id -> promo code / broadcast being prepared
@@ -234,8 +241,11 @@ class BotApp:
     async def _show(self, chat_id: int, message_id: int | None, text: str, markup: dict[str, Any] | None,
                     photo: str | None = None) -> None:
         if photo and photo.startswith("https://") and len(text) <= 1024:
-            await self.tg.send_photo(chat_id, photo, text, reply_markup=markup)
-            return
+            try:
+                await self.tg.send_photo(chat_id, photo, text, reply_markup=markup)
+                return
+            except TelegramError as error:
+                log.info("Photo failed, sending text: %s", error)
         if message_id is not None:
             try:
                 await self.tg.edit_message_text(chat_id, message_id, text, reply_markup=markup)
@@ -483,7 +493,7 @@ class BotApp:
         facts = [("Daraja", item.get("rank")), ("Element", item.get("element")), ("Roli", profile.get("role")),
                  ("Zarar turi", profile.get("damage_type"))]
         lines += [f"<b>{label}:</b> {E(value)}" for label, value in facts if value]
-        for pair in (profile.get("build") or [])[:4]:
+        for pair in [p for p in profile.get("build") or [] if has_value(p["value"])][:4]:
             lines.append(f"<b>{E(pair['label'])}:</b> {E(pair['value'])}")
         if profile.get("story"):
             lines.append("\n" + E(clip(profile["story"][0]["text"], 350)))
@@ -497,7 +507,7 @@ class BotApp:
             [self._fav_btn("character", character_id, is_fav)], related, guides,
             [b for b in (url_btn("🌐 Saytda to‘liq profil", item.get("page_url")),
                          url_btn("📊 Manba", item.get("source_url"))) if b],
-            back("c:l:1", "⬅️ Personajlar")]), photo=item.get("image"))
+            back("c:l:1", "⬅️ Personajlar")]), photo=self._card("character", character_id) if item.get("image") else None)
 
     async def _arcs(self, chat_id: int, message_id: int | None, page: int, rank: str, user: dict[str, Any],
                     query: str | None = None) -> None:
@@ -535,7 +545,7 @@ class BotApp:
         await self._show(chat_id, message_id, clip("\n".join(lines), 1024), kb([
             [self._fav_btn("arc", arc_id, is_fav)], users[:2], users[2:],
             [b for b in (url_btn("📊 Manba", item.get("stats_source") or item.get("source_url")),) if b],
-            back("a:l:1", "⬅️ Arclar")]), photo=item.get("image"))
+            back("a:l:1", "⬅️ Arclar")]), photo=self._card("arc", arc_id) if item.get("image") else None)
 
     # ----- guides and videos -----------------------------------------------------------------------------
     async def _guides(self, chat_id: int, message_id: int | None, page: int, category: str, user: dict[str, Any],
@@ -790,8 +800,9 @@ class BotApp:
         for c in groups.get("characters", []):
             meta = " · ".join(x for x in (f"{c['rank']} daraja" if c.get("rank") else "", c.get("element") or "") if x)
             body = f"🧑‍🎤 <b>{E(c['name'])}</b>\n{E(meta)}\n\nProfil, jihozlash va Arc tavsiyalari — NTEUZB Assistant’da."
-            results.append(self._article("c:" + c["id"], c["name"], meta or "Personaj", body, thumb=c.get("image"),
-                                         preview=c.get("image"), buttons=[self._share_button("c_" + c["id"])]))
+            card = self._card("character", c["id"]) if c.get("image") else None
+            results.append(self._article("c:" + c["id"], c["name"], meta or "Personaj", body, thumb=card,
+                                         preview=card, buttons=[self._share_button("c_" + c["id"])]))
         for a in groups.get("arcs", []):
             meta = " · ".join(x for x in (f"{a['rank']} daraja" if a.get("rank") else "", a.get("arc_type") or "") if x)
             body = f"🗡 <b>{E(a['name'])}</b>\n{E(meta)}\n\nKimga mos va xususiyatlari — NTEUZB Assistant’da."
@@ -1039,10 +1050,17 @@ class BotApp:
             text_out, markup, image = await GROUP_BUILDERS[kind](self, query)
         except BackendError as error:
             text_out, markup, image = (NOT_FOUND_TEXT if error.status == 404 else ERROR_TEXT), None, None
-        preview = {"url": image, "prefer_large_media": True, "show_above_text": True} \
-            if image and image.startswith("https://") else {"is_disabled": True}
-        await self.tg.send_message(chat["id"], clip(text_out, 4096), reply_markup=markup, reply_parameters=reply,
-                                   link_preview_options=preview)
+        if image and image.startswith("https://") and len(text_out) <= 1024:
+            try:
+                await self.tg.send_photo(chat["id"], image, text_out, reply_markup=markup, reply_parameters=reply)
+                return
+            except TelegramError as error:  # picture unavailable: fall back to text
+                log.info("Group photo failed, sending text: %s", error)
+        await self.tg.send_message(chat["id"], clip(text_out, 4096), reply_markup=markup, reply_parameters=reply)
+
+    def _card(self, kind: str, item_id: str) -> str:
+        """Portrait JPEG made by the API (wide splash art cropped around the character)."""
+        return f"{self.media_base}/api/v1/media/{kind}/{quote(item_id, safe='')}.jpg"
 
     # Each builder returns (html text, reply markup or None, image url for the preview or None).
     def _deep(self, payload: str) -> str:
@@ -1084,10 +1102,10 @@ class BotApp:
         facts = [("Daraja", item.get("rank")), ("Element", item.get("element")), ("Roli", profile.get("role")),
                  ("Zarar turi", profile.get("damage_type"))]
         lines += [f"<b>{label}:</b> {E(value)}" for label, value in facts if value]
-        build = profile.get("build") or []
+        build = [pair for pair in profile.get("build") or [] if has_value(pair["value"])]
         if build:
             lines.append("\n⚙️ <b>Jihozlash tavsiyasi</b>")
-            lines += [f"• {E(pair['label'])}: {E(pair['value'])}" for pair in build[:5]]
+            lines += [f"• {E(pair['label'])}: {E(clip(pair['value'], 160))}" for pair in build[:5]]
         others = [i["name"] for i in items if i["id"] != best["id"]][:5]
         if others:
             lines.append("\nO‘xshash: " + ", ".join(E(name) for name in others))
@@ -1095,7 +1113,7 @@ class BotApp:
         arcs = [{"text": "🗡 " + arc["name"], "url": self._deep("a_" + arc["id"])} for arc in item.get("related_arcs", [])[:2]]
         if arcs:
             rows.append(arcs)
-        return "\n".join(lines), kb(rows), item.get("image")
+        return clip("\n".join(lines), 1024), kb(rows), self._card("character", item["id"]) if item.get("image") else None
 
     async def _g_arc(self, query: str) -> tuple[str, Any, Any]:
         items = (await self.api.arcs(1, query))["items"]
@@ -1126,7 +1144,7 @@ class BotApp:
         chars = [{"text": "🧑‍🎤 " + c["name"], "url": self._deep("c_" + c["id"])} for c in users[:2]]
         if chars:
             rows.append(chars)
-        return "\n".join(lines), kb(rows), item.get("image")
+        return clip("\n".join(lines), 1024), kb(rows), self._card("arc", item["id"]) if item.get("image") else None
 
     async def _g_search(self, query: str) -> tuple[str, Any, None]:
         found = (await self.api.search(query, 4))["results"]
