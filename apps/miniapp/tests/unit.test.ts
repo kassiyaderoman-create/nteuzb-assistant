@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parse } from "../src/router";
+import { isTelegramLaunchHash, parse } from "../src/router";
 import { daysLeft, formatDateTime, formatDay, safeHttps } from "../src/format";
 
 test("router parses routes, ids and queries", () => {
@@ -28,4 +28,11 @@ test("only https (or local dev) URLs are used for images", () => {
   assert.equal(safeHttps("http://127.0.0.1:8888/a.webp"), "http://127.0.0.1:8888/a.webp");
   assert.equal(safeHttps("javascript:alert(1)"), null);
   assert.equal(safeHttps("http://evil.example/a.webp"), null);
+});
+
+test("Telegram launch parameters in the hash open the home page", () => {
+  assert.equal(parse("#tgWebAppData=query_id%3DAA&tgWebAppVersion=8.0&tgWebAppPlatform=android").name, "home");
+  assert.equal(parse("#tgWebAppVersion=8.0").name, "home");
+  assert.equal(isTelegramLaunchHash("#/characters"), false);
+  assert.equal(parse("#/nope").name, "notFound");
 });
