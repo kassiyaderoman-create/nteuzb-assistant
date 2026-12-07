@@ -218,6 +218,37 @@ async def game_missions(request: Request) -> Response:
     return json_response(body)
 
 
+# --- search across every section ------------------------------------------------------
+
+SEARCH_SECTIONS = ("characters", "arcs", "guides", "news", "promocodes", "videos")
+
+
+async def search(request: Request) -> Response:
+    """One query, every section: used by the Mini App search page and the bot's inline mode."""
+    _public(request)
+    query = query_text(request, "q")
+    if len(query) < 2:
+        raise ApiError(400, "query_too_short", "Qidirish uchun kamida 2 ta belgi yozing.")
+    try:
+        limit = max(1, min(int(request.query_params.get("limit", "5")), 10))
+    except ValueError:
+        limit = 5
+    content = state(request).content
+    characters = [item for item in await content.characters() if matches(query, item["name"], item.get("catalog_id"))]
+    arcs = [item for item in await content.arcs() if matches(query, item["name"], item.get("catalog_id"))]
+    guides = [{k: v for k, v in item.items() if k != "steps"} for item in await content.guides()
+              if matches(query, item["title"], item["description"], " ".join(item["aliases"]))]
+    news = [item for item in await content.news() if matches(query, item["title"], item["description"])]
+    promocodes = [item for item in await content.promocodes() if matches(query, item["code"])]
+    videos = [item for item in await content.videos()
+              if matches(query, item["title"], item["description"], " ".join(item["aliases"]))]
+    found = {"characters": characters, "arcs": arcs, "guides": guides, "news": news, "promocodes": promocodes,
+             "videos": videos}
+    return json_response({"query": query, "results": {key: found[key][:limit] for key in SEARCH_SECTIONS},
+                          "counts": {key: len(found[key]) for key in SEARCH_SECTIONS},
+                          "total": sum(len(items) for items in found.values())})
+
+
 routes = [
     Route("/api/v1/health", health),
     Route("/api/v1/news", list_news),
@@ -232,4 +263,5 @@ routes = [
     Route("/api/v1/videos", list_videos),
     Route("/api/v1/game/version", game_version),
     Route("/api/v1/game/missions", game_missions),
+    Route("/api/v1/search", search),
 ]
