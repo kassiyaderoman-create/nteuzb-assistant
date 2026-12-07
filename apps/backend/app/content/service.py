@@ -80,6 +80,11 @@ class ContentService:
         self._locks: dict[str, anyio.Lock] = {}
         self.stale_keys: set[str] = set()
 
+    def invalidate(self, *keys: str) -> None:
+        """Forget cached copies so the next read fetches fresh data (after an admin write)."""
+        for key in keys:
+            self._cache.pop(key, None)
+
     # -- fetching ------------------------------------------------------------
     async def _cached(self, key: str, ttl: int, load: Callable[[], Awaitable[Any]]) -> Any:
         entry = self._cache.get(key)
