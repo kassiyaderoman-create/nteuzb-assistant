@@ -199,6 +199,26 @@ def _cookie(response: Response, token: str, max_age: int) -> None:
     response.set_cookie(COOKIE, token, max_age=max_age, path="/", secure=True, httponly=True, samesite="strict")
 
 
+async def open_session(request: Request, actor: str, role: str, admin_user_id: int | None, fingerprint: str,
+                       action: str = "admin.login") -> tuple[str, str, str]:
+    """Creates an admin session row; returns (cookie token, csrf token, expires_at)."""
+    app, ip = state(request), client_ip(request)
+    token, csrf = new_token(32), new_token(24)
+    expires = _iso(_now() + timedelta(hours=app.settings.admin_session_hours))
+
+    def create(conn: Conn) -> None:
+        conn.execute("DELETE FROM admin_sessions WHERE expires_at <= ?", (utcnow(),))
+        conn.execute("INSERT INTO admin_sessions (token_hash, admin_user_id, actor, role, csrf_token, credential_fp, "
+                     "created_at, expires_at, ip) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     (token_hash(token), admin_user_id, actor, role, csrf, fingerprint, utcnow(), expires, ip))
+        if admin_user_id:
+            conn.execute("UPDATE admin_users SET last_login_at = ? WHERE id = ?", (utcnow(), admin_user_id))
+        misc.audit(conn, actor, role, action, ip=ip)
+
+    await app.db.run(create)
+    return token, csrf, expires
+
+
 async def login(request: Request) -> Response:
     app = state(request)
     ip = client_ip(request)
@@ -221,21 +241,9 @@ async def login(request: Request) -> Response:
     if not ok:
         await app.db.run(lambda c: misc.audit(c, actor, "unknown", "admin.login_failed", ip=ip))
         raise ApiError(401, "invalid_credentials", "Login yoki parol noto‘g‘ri.")
-    token, csrf = new_token(32), new_token(24)
-    hours = app.settings.admin_session_hours
-    expires = _iso(_now() + timedelta(hours=hours))
-
-    def create(conn: Conn) -> None:
-        conn.execute("DELETE FROM admin_sessions WHERE expires_at <= ?", (utcnow(),))
-        conn.execute("INSERT INTO admin_sessions (token_hash, admin_user_id, actor, role, csrf_token, credential_fp, "
-                     "created_at, expires_at, ip) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                     (token_hash(token), admin_user_id, actor, role, csrf, fingerprint, utcnow(), expires, ip))
-        if admin_user_id:
-            conn.execute("UPDATE admin_users SET last_login_at = ? WHERE id = ?", (utcnow(), admin_user_id))
-        misc.audit(conn, actor, role, "admin.login", ip=ip)
-
-    await app.db.run(create)
+    token, csrf, expires = await open_session(request, actor, role, admin_user_id, fingerprint)
     app.limiter.reset(f"admin-login:{ip}")
+    hours = app.settings.admin_session_hours
     response = json_response({"actor": actor, "role": role, "role_label": ROLE_LABELS[role], "csrf_token": csrf,
                               "expires_at": expires, "permissions": sorted(p for p, level in PERMISSIONS.items()
                                                                            if ROLE_LEVEL[role] >= level)})
