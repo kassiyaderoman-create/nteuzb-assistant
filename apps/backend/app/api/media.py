@@ -1,0 +1,83 @@
+"""Share-card images for Telegram: /api/v1/media/{character|arc}/{id}.jpg
+
+Character art on the site is mostly wide splash banners with the character standing right of centre and big
+lettering on the left. Telegram shows such a picture small and the character gets lost, so this endpoint crops
+the character into a portrait card (JPEG, which Telegram accepts by URL for photos). Only images of known catalog
+items on the site's own host are fetched — never an arbitrary URL.
+"""
+
+from __future__ import annotations
+
+import io
+import time
+from urllib.parse import urlsplit
+
+import anyio
+from starlette.requests import Request
+from starlette.responses import Response
+from starlette.routing import Route
+
+from ..web import ApiError, rate_limit, state
+
+CHARACTER_SIZE = (600, 800)
+ARC_SIZE = (640, 640)
+BACKGROUND = (11, 15, 23)
+MAX_BYTES = 8 * 1024 * 1024
+CACHE_SECONDS = 24 * 3600
+_cache: dict[str, tuple[float, bytes]] = {}
+
+
+def render_card(data: bytes, kind: str) -> bytes:
+    """Wide art: crop a portrait slice around the character (right of centre); then fit onto a dark canvas."""
+    from PIL import Image  # imported lazily: only this endpoint needs Pillow
+
+    Image.MAX_IMAGE_PIXELS = 40_000_000
+    with Image.open(io.BytesIO(data)) as source:
+        source.load()
+        image = source.convert("RGBA")
+    width, height = image.size
+    size = CHARACTER_SIZE if kind == "character" else ARC_SIZE
+    target_ratio = size[0] / size[1]
+    if width > height * 1.3:  # splash banner: same framing as the Mini App (object-position 88%)
+        crop_width = min(width, int(height * target_ratio))
+        left = int((width - crop_width) * 0.88)
+        image = image.crop((left, 0, left + crop_width, height))
+    scale = min(size[0] / image.width, size[1] / image.height)  # fit, enlarging small art too
+    image = image.resize((max(1, round(image.width * scale)), max(1, round(image.height * scale))), Image.Resampling.LANCZOS)
+    canvas = Image.new("RGBA", size, BACKGROUND + (255,))
+    canvas.alpha_composite(image, ((size[0] - image.width) // 2, (size[1] - image.height) // 2))
+    out = io.BytesIO()
+    canvas.convert("RGB").save(out, "JPEG", quality=86, optimize=True, progressive=True)
+    return out.getvalue()
+
+
+async def card(request: Request) -> Response:
+    rate_limit(request, "media", 120, 60)
+    app = state(request)
+    kind, item_id = request.path_params["kind"], request.path_params["id"]
+    if kind not in ("character", "arc"):
+        raise ApiError(404, "not_found", "Rasm topilmadi.")
+    items = await (app.content.characters() if kind == "character" else app.content.arcs())
+    item = next((entry for entry in items if entry["id"] == item_id), None)
+    url = (item or {}).get("image") or ""
+    if not url or urlsplit(url).netloc != urlsplit(app.settings.site_url).netloc or urlsplit(url).scheme not in ("https", "http"):
+        raise ApiError(404, "not_found", "Rasm topilmadi.")
+    key = f"{kind}:{item_id}:{url}"
+    cached = _cache.get(key)
+    if cached and time.monotonic() - cached[0] < CACHE_SECONDS:
+        body = cached[1]
+    else:
+        response = await app.content.http.request("GET", url, timeout=15.0)
+        if response.status != 200 or not response.body or len(response.body) > MAX_BYTES:
+            raise ApiError(502, "image_unavailable", "Rasmni yuklab bo‘lmadi.")
+        try:
+            body = await anyio.to_thread.run_sync(render_card, response.body, kind)
+        except Exception:  # noqa: BLE001 - a broken image must not become a 500
+            raise ApiError(502, "image_unavailable", "Rasmni qayta ishlab bo‘lmadi.") from None
+        if len(_cache) > 300:
+            _cache.clear()
+        _cache[key] = (time.monotonic(), body)
+    return Response(body, media_type="image/jpeg", headers={"cache-control": "public, max-age=86400"})
+
+
+routes = [Route("/api/v1/media/{kind:str}/{id:str}.jpg", card, methods=["GET"])]
