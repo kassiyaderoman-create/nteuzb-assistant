@@ -123,3 +123,22 @@ async def test_search_covers_every_section_and_validates(client) -> None:  # noq
     assert short.status == 400 and short.json()["error"]["code"] == "query_too_short"
     nothing = (await client.get("/api/v1/search", params={"q": "zzqqxx"})).json()
     assert nothing["total"] == 0
+
+
+async def test_share_card_images_crop_wide_art_and_reject_unknown_items(client) -> None:  # noqa: ANN001
+    import io
+
+    from PIL import Image
+    response = await client.get("/api/v1/media/character/adler.jpg")
+    assert response.status == 200 and response.headers["content-type"] == "image/jpeg"
+    with Image.open(io.BytesIO(response.body)) as image:
+        assert image.size == (600, 800)
+    wide = Image.new("RGB", (970, 546), (0, 0, 0))
+    wide.paste((255, 0, 0), (650, 0, 850, 546))  # the "character" stands right of centre
+    buffer = io.BytesIO()
+    wide.save(buffer, "PNG")
+    from apps.backend.app.api.media import render_card
+    with Image.open(io.BytesIO(render_card(buffer.getvalue(), "character"))) as card:
+        assert card.size == (600, 800) and card.getpixel((300, 400))[0] > 200, "crop keeps the character in the middle"
+    assert (await client.get("/api/v1/media/character/nobody.jpg")).status == 404
+    assert (await client.get("/api/v1/media/user/adler.jpg")).status == 404
