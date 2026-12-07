@@ -36,3 +36,9 @@ test("Telegram launch parameters in the hash open the home page", () => {
   assert.equal(isTelegramLaunchHash("#/characters"), false);
   assert.equal(parse("#/nope").name, "notFound");
 });
+
+test("search route parses its query", () => {
+  const route = parse("#/search?q=adler");
+  assert.equal(route.name, "search");
+  assert.equal(route.query.get("q"), "adler");
+});
