@@ -26,11 +26,17 @@ from starlette.routing import Route
 from ..db import Conn, utcnow
 from ..repositories import misc
 from ..security.passwords import DUMMY_HASH, matches_shared_password, verify_password
+from ..security.telegram_auth import InitDataError, validate_init_data
 from ..web import ApiError, client_ip, json_response, new_token, parse_body, rate_limit, require_bot, state, token_hash
-from .admin import ROLE_LABELS, _cookie, _fingerprint, _iso, _now, open_session
+from .admin import PERMISSIONS, ROLE_LABELS, ROLE_LEVEL, _cookie, _fingerprint, _iso, _now, open_session
 
 TOKEN_MINUTES = 2
 LOGIN_PATH = "/api/v1/admin/telegram-login"
+
+
+class TelegramWebAppLogin(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    init_data: str = Field(min_length=20, max_length=4096)
 
 
 class TelegramAdminRequest(BaseModel):
@@ -187,7 +193,43 @@ async def telegram_login_page(request: Request) -> Response:
     return response
 
 
+async def telegram_webapp_login(request: Request) -> Response:
+    """The admin panel opened inside Telegram (web_app button): Telegram's signed initData proves who the user is;
+    a linked admin gets a normal session without typing the password again."""
+    rate_limit(request, "admin-telegram-webapp", 20, 15 * 60)
+    app = state(request)
+    body = await parse_body(request, TelegramWebAppLogin)
+    if not app.settings.bot_token:
+        raise ApiError(503, "telegram_disabled", "BOT_TOKEN sozlanmagan.")
+    try:
+        identity = validate_init_data(body.init_data, app.settings.bot_token, max_age_seconds=3600)
+    except InitDataError:
+        raise ApiError(401, "invalid_init_data", "Telegram ma’lumotlari tasdiqlanmadi. Botdan qayta oching.") from None
+
+    def load(conn: Conn) -> dict[str, Any] | None:
+        link_row = conn.one("SELECT * FROM admin_telegram_links WHERE telegram_id = ?", (identity.telegram_id,))
+        if link_row is None:
+            return None
+        account = conn.one("SELECT * FROM admin_users WHERE id = ?", (link_row["admin_user_id"],)) \
+            if link_row["admin_user_id"] is not None else None
+        return {"link": link_row, "account": account}
+
+    found = await app.db.run(load)
+    valid, role = _link_is_valid(request, found["link"], found["account"]) if found else (False, "unknown")
+    if not found or not valid:
+        raise ApiError(403, "not_linked", "Bu Telegram hisobi admin sifatida ulanmagan. Botga /admin parol yuboring.")
+    link_row = found["link"]
+    token, csrf, expires = await open_session(request, link_row["actor"], role, link_row["admin_user_id"],
+                                              link_row["credential_fp"], action="admin.login_telegram")
+    response = json_response({"actor": link_row["actor"], "role": role, "role_label": ROLE_LABELS[role], "csrf_token": csrf,
+                              "expires_at": expires, "permissions": sorted(p for p, level in PERMISSIONS.items()
+                                                                           if ROLE_LEVEL[role] >= level)})
+    _cookie(response, token, app.settings.admin_session_hours * 3600)
+    return response
+
+
 routes = [
     Route("/internal/v1/admin/telegram-login", telegram_login_request, methods=["POST"]),
+    Route("/api/v1/admin/telegram-webapp", telegram_webapp_login, methods=["POST"]),
     Route(LOGIN_PATH, telegram_login_page, methods=["GET", "POST"]),
 ]
