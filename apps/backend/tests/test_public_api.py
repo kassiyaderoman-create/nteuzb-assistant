@@ -107,3 +107,19 @@ async def test_guides_videos_game_missions(client) -> None:  # noqa: ANN001
     assert game["version"] == "1.5" and game["timezone"] == "Asia/Tashkent"
     missions = (await client.get("/api/v1/game/missions", params={"q": "aubury"})).json()
     assert missions["items"] and missions["items"][0]["source_url"].startswith("https://nte.th.gl/")
+
+
+async def test_search_covers_every_section_and_validates(client) -> None:  # noqa: ANN001
+    body = (await client.get("/api/v1/search", params={"q": "adl"})).json()
+    assert body["query"] == "adl"
+    assert set(body["results"]) == {"characters", "arcs", "guides", "news", "promocodes", "videos"}
+    assert [item["id"] for item in body["results"]["characters"]] == ["adler"]
+    assert body["counts"]["characters"] == 1 and body["total"] >= 1
+    assert all("steps" not in guide for guide in body["results"]["guides"])
+    umbrella = (await client.get("/api/v1/search", params={"q": "umbrella", "limit": 1})).json()
+    assert umbrella["results"]["arcs"][0]["id"] == "arc_fork_yuren"
+    assert all(len(items) <= 1 for items in umbrella["results"].values())
+    short = await client.get("/api/v1/search", params={"q": "a"})
+    assert short.status == 400 and short.json()["error"]["code"] == "query_too_short"
+    nothing = (await client.get("/api/v1/search", params={"q": "zzqqxx"})).json()
+    assert nothing["total"] == 0
