@@ -19,7 +19,7 @@ from starlette.staticfiles import StaticFiles
 
 from shared.telegram_api import TelegramApi
 from . import openapi
-from .api import admin, admin_telegram, bot_internal, public, users
+from .api import admin, admin_telegram, bot_internal, media, public, users
 from .config import Settings, load_settings
 from .content.service import ContentService
 from .content.writer import ContentWriter
@@ -57,7 +57,7 @@ def create_app(settings: Settings | None = None, *, db: Database | None = None, 
             group.cancel_scope.cancel()
         db.close()
 
-    all_routes = [*public.routes, *users.routes, *admin.routes, *admin_telegram.routes, *bot_internal.routes]
+    all_routes = [*public.routes, *users.routes, *admin.routes, *admin_telegram.routes, *bot_internal.routes, *media.routes]
     document = openapi.build(all_routes)
 
     async def openapi_json(request: Request) -> Response:
