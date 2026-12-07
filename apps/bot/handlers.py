@@ -1,0 +1,654 @@
+"""NTEUZB Telegram bot: update handling, menus and screens (Uzbek UI).
+
+Framework-free on purpose (see docs/ARCHITECTURE.md): `BotApp.handle_update`
+takes a raw Telegram update dict, talks to the NTEUZB API through `Backend`
+and replies through a Telegram API object. Both are injected, so every screen
+is tested end to end without network access.
+
+Callback data (<= 64 bytes): "<section>:<action>:<args>", e.g. "n:l:2:update",
+"c:i:adler", "f:character:adler" (toggle favourite), "s:t:news".
+"""
+
+from __future__ import annotations
+
+import html
+import logging
+import time
+from collections import OrderedDict
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from shared.telegram_api import TelegramError
+from .backend import Backend, BackendError
+
+log = logging.getLogger("nteuzb.bot")
+TASHKENT = timezone(timedelta(hours=5))
+E = html.escape
+
+MENU = [
+    [("📰 Yangiliklar", "n:l:1"), ("🎁 Promokodlar", "p:l:active")],
+    [("🧑‍🎤 Personajlar", "c:l:1"), ("🗡 Arc katalogi", "a:l:1")],
+    [("📘 Qo‘llanmalar", "g:l:1"), ("🎬 Videoqo‘llanmalar", "v:l:1")],
+    [("🎮 O‘yin haqida", "game"), ("⭐ Sevimlilar", "fav")],
+    [("🔔 Bildirishnomalar", "s:v"), ("⚙️ Sozlamalar", "prof")],
+    [("❓ Yordam", "help")],
+]
+NEWS_FILTERS = [("Barchasi", ""), ("Yangilanish", "update"), ("Tadbir", "event"), ("Jamoa", "community")]
+GUIDE_FILTERS = [("Barchasi", ""), ("Boshlang‘ich", "beginner"), ("Shahar", "city"), ("Missiyalar", "mission")]
+PREF_LABELS = {"news": "Yangiliklar", "promocodes": "Yangi promokodlar", "updates": "O‘yin yangilanishlari",
+               "announcements": "Jamoa e’lonlari"}
+FAV_TYPES = {"news": ("📰", "n:i:"), "character": ("🧑‍🎤", "c:i:"), "arc": ("🗡", "a:i:"), "guide": ("📘", "g:i:"),
+             "video": ("🎬", "v:i:")}
+COMMANDS = [("start", "Botni ishga tushirish"), ("menu", "Asosiy menyu"), ("news", "So‘nggi yangiliklar"),
+            ("codes", "Faol promokodlar"), ("characters", "Personajlar"), ("arcs", "Arc katalogi"),
+            ("guides", "Qo‘llanmalar"), ("videos", "Videoqo‘llanmalar"), ("favorites", "Sevimlilar"),
+            ("settings", "Bildirishnoma sozlamalari"), ("feedback", "Fikr yoki xato yuborish"),
+            ("help", "Yordam"), ("cancel", "Amalni bekor qilish")]
+COMMAND_ROUTES = {"menu": "menu", "news": "n:l:1", "codes": "p:l:active", "characters": "c:l:1", "arcs": "a:l:1",
+                  "guides": "g:l:1", "videos": "v:l:1", "favorites": "fav", "settings": "s:v", "help": "help",
+                  "about": "game", "profile": "prof"}
+
+ERROR_TEXT = "⚠️ Ma’lumotni hozir yuklab bo‘lmadi. Birozdan keyin qayta urinib ko‘ring."
+NOT_FOUND_TEXT = "Bu ma’lumot topilmadi yoki o‘chirilgan."
+BLOCKED_TEXT = "Hisobingiz administrator tomonidan cheklangan. Savollar bo‘lsa, @nteuzbchat orqali murojaat qiling."
+
+
+def kb(rows: list[list[dict[str, Any]]]) -> dict[str, Any]:
+    return {"inline_keyboard": [row for row in rows if row]}
+
+
+def btn(text: str, data: str) -> dict[str, Any]:
+    assert len(data.encode()) <= 64, data
+    return {"text": text, "callback_data": data}
+
+
+def url_btn(text: str, url: str | None) -> dict[str, Any] | None:
+    return {"text": text, "url": url} if url and url.startswith("https://") else None
+
+
+def back(data: str = "menu", text: str = "⬅️ Orqaga") -> list[dict[str, Any]]:
+    row = [btn(text, data)]
+    if data != "menu":
+        row.append(btn("🏠 Menyu", "menu"))
+    return row
+
+
+def fmt_date(value: str | None) -> str:
+    if not value:
+        return "—"
+    if len(value) == 10:
+        return ".".join(reversed(value.split("-")))
+    try:
+        moment = datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(TASHKENT)
+    except ValueError:
+        return value
+    return moment.strftime("%d.%m.%Y %H:%M")
+
+
+def clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def pager_row(page: int, pages: int, prefix: str, suffix: str = "") -> list[dict[str, Any]]:
+    row = []
+    if page > 1:
+        row.append(btn("◀️", f"{prefix}:{page - 1}{suffix}"))
+    if pages > 1:
+        row.append(btn(f"{page}/{pages}", "noop"))
+    if page < pages:
+        row.append(btn("▶️", f"{prefix}:{page + 1}{suffix}"))
+    return row
+
+
+class Throttle:
+    def __init__(self, limit: int = 20, window: float = 10.0) -> None:
+        self.limit, self.window = limit, window
+        self.hits: OrderedDict[int, list[float]] = OrderedDict()
+
+    def allow(self, user_id: int, now: float | None = None) -> bool:
+        current = time.monotonic() if now is None else now
+        hits = [t for t in self.hits.get(user_id, []) if t > current - self.window]
+        hits.append(current)
+        self.hits[user_id] = hits
+        self.hits.move_to_end(user_id)
+        while len(self.hits) > 20000:
+            self.hits.popitem(last=False)
+        return len(hits) <= self.limit
+
+
+class BotApp:
+    def __init__(self, telegram: Any, backend: Backend, mini_app_url: str = "", site_url: str = "") -> None:
+        self.tg = telegram
+        self.api = backend
+        self.mini_app_url = mini_app_url
+        self.site_url = site_url
+        self.throttle = Throttle()
+        self.states: dict[int, tuple[str, float]] = {}   # chat_id -> (state, expires); single-process FSM
+        self.known: dict[int, tuple[bool, float]] = {}  # telegram_id -> (is_blocked, checked_at)
+
+    # ----- plumbing -------------------------------------------------------------------------
+    async def handle_update(self, update: dict[str, Any]) -> None:
+        try:
+            if "callback_query" in update:
+                await self._on_callback(update["callback_query"])
+            elif "message" in update and update["message"].get("chat", {}).get("type") == "private":
+                await self._on_message(update["message"])
+        except TelegramError as error:
+            if error.is_blocked:
+                user = (update.get("message") or update.get("callback_query") or {}).get("from") or {}
+                if user.get("id"):
+                    await self.api.mark_bot_blocked(user["id"])
+            else:
+                log.warning("Telegram error while handling update %s: %s", update.get("update_id"), error)
+        except Exception:  # noqa: BLE001 - one bad update must not stop the bot
+            log.exception("Failed to handle update %s", update.get("update_id"))
+
+    async def _ensure_user(self, user: dict[str, Any], force: bool = False) -> tuple[bool, bool]:
+        """Registers/refreshes the user (once per process per 10 min). Returns (is_new, is_blocked)."""
+        cached = self.known.get(user["id"])
+        if cached and not force and time.monotonic() - cached[1] < 600:
+            return False, cached[0]
+        result = await self.api.upsert_user(user)
+        self.known[user["id"]] = (bool(result.get("is_blocked")), time.monotonic())
+        return bool(result.get("is_new")), bool(result.get("is_blocked"))
+
+    def _state(self, chat_id: int) -> str | None:
+        entry = self.states.get(chat_id)
+        if entry and entry[1] > time.monotonic():
+            return entry[0]
+        self.states.pop(chat_id, None)
+        return None
+
+    async def _show(self, chat_id: int, message_id: int | None, text: str, markup: dict[str, Any] | None,
+                    photo: str | None = None) -> None:
+        if photo and photo.startswith("https://") and len(text) <= 1024:
+            await self.tg.send_photo(chat_id, photo, text, reply_markup=markup)
+            return
+        if message_id is not None:
+            try:
+                await self.tg.edit_message_text(chat_id, message_id, text, reply_markup=markup)
+                return
+            except TelegramError as error:
+                if error.is_not_modified:
+                    return
+                if error.status != 400:
+                    raise
+                # e.g. the previous screen was a photo: send a fresh message instead
+        await self.tg.send_message(chat_id, clip(text, 4096), reply_markup=markup)
+
+    # ----- messages -------------------------------------------------------------------------
+    async def _on_message(self, message: dict[str, Any]) -> None:
+        user, chat_id = message.get("from") or {}, message["chat"]["id"]
+        if not user.get("id") or user.get("is_bot"):
+            return
+        if not self.throttle.allow(user["id"]):
+            return
+        text = (message.get("text") or "").strip()
+        command = text.split()[0].split("@")[0].lstrip("/").lower() if text.startswith("/") else None
+        try:
+            is_new, blocked = await self._ensure_user(user, force=command == "start")
+        except BackendError:
+            await self.tg.send_message(chat_id, ERROR_TEXT)
+            return
+        if blocked:
+            await self.tg.send_message(chat_id, BLOCKED_TEXT)
+            return
+        if command == "start":
+            self.states.pop(chat_id, None)
+            await self._welcome(chat_id, user, is_new)
+            return
+        if command == "cancel":
+            self.states.pop(chat_id, None)
+            await self.tg.send_message(chat_id, "Amal bekor qilindi.", reply_markup=kb([back()]))
+            return
+        if command == "feedback":
+            return await self._ask_feedback(chat_id, None)
+        if command in COMMAND_ROUTES:
+            self.states.pop(chat_id, None)
+            return await self._route(COMMAND_ROUTES[command], chat_id, None, user)
+        if command:
+            await self.tg.send_message(chat_id, "Bunday buyruq yo‘q. /help orqali ro‘yxatni ko‘ring.", reply_markup=kb([back()]))
+            return
+        state = self._state(chat_id)
+        if state == "feedback":
+            return await self._save_feedback(chat_id, user, text)
+        if state and state.startswith("search:"):
+            self.states.pop(chat_id, None)
+            return await self._search_section(chat_id, state.split(":", 1)[1], text)
+        if text:
+            return await self._global_search(chat_id, text)
+        await self.tg.send_message(chat_id, "Menyudan bo‘limni tanlang.", reply_markup=self._menu_markup())
+
+    async def _welcome(self, chat_id: int, user: dict[str, Any], is_new: bool) -> None:
+        name = E(user.get("first_name") or "do‘stim")
+        intro = (f"Assalomu alaykum, <b>{name}</b>! 👋\n\n" if is_new else f"Yana xush kelibsiz, <b>{name}</b>! 👋\n\n")
+        text = (intro + "<b>NTEUZB Assistant</b> — Neverness to Everness o‘yinchilari uchun o‘zbekcha yordamchi.\n\n"
+                "Bu yerda yangiliklar, tasdiqlangan promokodlar, personajlar, Arc katalogi, qo‘llanmalar va videolar bor. "
+                "Sevimlilaringizni saqlang va yangi promokodlar haqida birinchi bo‘lib xabar oling.")
+        await self.tg.send_message(chat_id, text, reply_markup=self._menu_markup())
+
+    def _menu_markup(self) -> dict[str, Any]:
+        rows = [[btn(text, data) for text, data in row] for row in MENU]
+        if self.mini_app_url:
+            rows.insert(0, [{"text": "📱 Mini App’ni ochish", "web_app": {"url": self.mini_app_url}}])
+        return kb(rows)
+
+    # ----- callbacks ------------------------------------------------------------------------
+    async def _on_callback(self, query: dict[str, Any]) -> None:
+        user, data = query.get("from") or {}, query.get("data") or ""
+        message = query.get("message") or {}
+        chat_id, message_id = (message.get("chat") or {}).get("id"), message.get("message_id")
+        if not user.get("id") or chat_id is None:
+            await self.tg.answer_callback_query(query["id"])
+            return
+        if not self.throttle.allow(user["id"]):
+            await self.tg.answer_callback_query(query["id"], "Biroz sekinroq 🙂")
+            return
+        try:
+            _, blocked = await self._ensure_user(user)
+        except BackendError:
+            await self.tg.answer_callback_query(query["id"], "Server bilan aloqa yo‘q. Keyinroq urinib ko‘ring.", show_alert=True)
+            return
+        if blocked:
+            await self.tg.answer_callback_query(query["id"], BLOCKED_TEXT, show_alert=True)
+            return
+        toast = await self._route(data, chat_id, message_id, user)
+        await self.tg.answer_callback_query(query["id"], toast)
+
+    async def _route(self, data: str, chat_id: int, message_id: int | None, user: dict[str, Any]) -> str | None:
+        parts = data.split(":")
+        section = parts[0]
+        try:
+            if data == "noop":
+                return None
+            if section == "menu":
+                await self._show(chat_id, message_id, "🏠 <b>Asosiy menyu</b>\n\nKerakli bo‘limni tanlang.", self._menu_markup())
+            elif section == "n":
+                await (self._news_list(chat_id, message_id, int(parts[2]), parts[3] if len(parts) > 3 else "", user)
+                       if parts[1] == "l" else self._news_item(chat_id, message_id, parts[2], user))
+            elif section == "p":
+                await self._promos(chat_id, message_id, parts[2], user)
+            elif section == "c":
+                await (self._characters(chat_id, message_id, int(parts[2]), parts[3] if len(parts) > 3 else "", user)
+                       if parts[1] == "l" else self._character(chat_id, message_id, parts[2], user))
+            elif section == "a":
+                await (self._arcs(chat_id, message_id, int(parts[2]), parts[3] if len(parts) > 3 else "", user)
+                       if parts[1] == "l" else self._arc(chat_id, message_id, parts[2], user))
+            elif section == "g":
+                await (self._guides(chat_id, message_id, int(parts[2]), parts[3] if len(parts) > 3 else "", user)
+                       if parts[1] == "l" else self._guide(chat_id, message_id, parts[2], user))
+            elif section == "v":
+                await (self._videos(chat_id, message_id, int(parts[2]), user) if parts[1] == "l"
+                       else self._video(chat_id, message_id, parts[2], user))
+            elif section == "game":
+                await self._game(chat_id, message_id, user)
+            elif section == "fav":
+                await self._favorites(chat_id, message_id, user)
+            elif section == "f":
+                return await self._toggle_favorite(chat_id, message_id, parts[1], ":".join(parts[2:]), user)
+            elif section == "s":
+                if parts[1] == "t":
+                    return await self._toggle_pref(chat_id, message_id, parts[2], user)
+                await self._settings(chat_id, message_id, user)
+            elif section == "prof":
+                await self._profile(chat_id, message_id, user)
+            elif section == "help":
+                await self._help(chat_id, message_id)
+            elif section == "fb":
+                await self._ask_feedback(chat_id, message_id)
+            elif section == "q":
+                self.states[chat_id] = ("search:" + parts[1], time.monotonic() + 300)
+                await self.tg.send_message(chat_id, "🔍 Qidirish uchun nom yozing (masalan, <i>Adler</i>). Bekor qilish: /cancel")
+            else:
+                return "Bu tugma eskirgan. /menu ni bosing."
+        except BackendError as error:
+            if error.status == 404:
+                await self._show(chat_id, message_id, NOT_FOUND_TEXT, kb([back()]))
+            else:
+                await self._show(chat_id, message_id, ERROR_TEXT, kb([[btn("🔄 Qayta urinish", data)], back()]))
+        except (ValueError, IndexError):
+            return "Bu tugma eskirgan. /menu ni bosing."
+        return None
+
+    # ----- news ---------------------------------------------------------------------------------
+    async def _news_list(self, chat_id: int, message_id: int | None, page: int, category: str, user: dict[str, Any],
+                         query: str | None = None) -> None:
+        data = await self.api.news(page, category or None, query)
+        if page == 1 and not query:
+            await self.api.event(user["id"], "open_section", "news")
+        lines = [f"📰 <b>Yangiliklar</b>" + (f" — «{E(query)}»" if query else "") + "\n"]
+        buttons = []
+        for index, item in enumerate(data["items"], start=1):
+            lines.append(f"<b>{index}.</b> {E(item['title'])}\n<i>{E(item['category_label'])} · {fmt_date(item['date'])}</i>")
+            buttons.append(btn(str(index), "n:i:" + item["id"]))
+        if not data["items"]:
+            lines.append("Hozircha yangilik topilmadi.")
+        filters = [btn(("• " if code == category else "") + label, f"n:l:1:{code}") for label, code in NEWS_FILTERS]
+        await self._show(chat_id, message_id, "\n\n".join(lines), kb([
+            buttons, pager_row(page, data["pages"], "n:l", f":{category}" if category else ""),
+            filters[:2], filters[2:], [btn("🔍 Qidirish", "q:news")], back()]))
+
+    async def _news_item(self, chat_id: int, message_id: int | None, news_id: str, user: dict[str, Any]) -> None:
+        item = await self.api.news_item(news_id)
+        await self.api.event(user["id"], "view_item", "news", news_id)
+        is_fav = await self._is_favorite(user["id"], "news", news_id)
+        text = (f"📰 <b>{E(item['title'])}</b>\n<i>{E(item['category_label'])} · {fmt_date(item['date'])}</i>\n\n"
+                f"{E(item['description'])}" + ("\n\n✅ Rasmiy manba" if item["is_official"] else ""))
+        await self._show(chat_id, message_id, text, kb([
+            [url_btn("🔗 To‘liq o‘qish", item["url"])] if url_btn("x", item["url"]) else [],
+            [self._fav_btn("news", news_id, is_fav)], back("n:l:1", "⬅️ Yangiliklar")]), photo=item.get("image"))
+
+    # ----- promo codes ------------------------------------------------------------------------------
+    async def _promos(self, chat_id: int, message_id: int | None, status: str, user: dict[str, Any]) -> None:
+        if status not in ("active", "expired"):
+            status = "active"
+        data = await self.api.promocodes(status)
+        await self.api.event(user["id"], "open_section", "promocodes")
+        items = data["items"][:15]
+        title = "🎁 <b>Faol promokodlar</b>" if status == "active" else "⌛ <b>Muddati o‘tgan promokodlar</b>"
+        lines = [title, "Kod tugmasini bossangiz, u nusxalanadi. O‘yinda: <i>Sozlamalar → Promokod</i>.\n"]
+        rows = []
+        for item in items:
+            expiry = f"{fmt_date(item['expiry'])} gacha (Toshkent vaqti)" if item["expiry"] else "muddati ko‘rsatilmagan"
+            if item["status"] == "expired":
+                expiry = f"muddati tugagan ({fmt_date(item['expiry'])})"
+            source = f"<a href=\"{E(item['source_url'])}\">manba</a>" if item.get("source_url", "").startswith("https://") else "manba yo‘q"
+            lines.append(f"<code>{E(item['code'])}</code> — {expiry}\nMukofot: manbada ko‘rsatilmagan · {E(item['origin_label'])} · {source}")
+            if status == "active":
+                rows.append([{"text": f"📋 {item['code']}", "copy_text": {"text": item["code"]}}])
+        if not items:
+            lines.append("Hozircha faol promokod yo‘q. Yangi kod chiqsa, sizga xabar beramiz (🔔 Bildirishnomalar)."
+                         if status == "active" else "Muddati o‘tgan kodlar yo‘q.")
+        counts = data["counts"]
+        switch = btn(f"⌛ Muddati o‘tganlar ({counts['expired']})", "p:l:expired") if status == "active" \
+            else btn(f"🎁 Faollar ({counts['active']})", "p:l:active")
+        await self._show(chat_id, message_id, "\n\n".join(lines), kb([*rows, [switch], back()]))
+
+    # ----- characters and arcs --------------------------------------------------------------------------
+    async def _characters(self, chat_id: int, message_id: int | None, page: int, rank: str, user: dict[str, Any],
+                          query: str | None = None) -> None:
+        data = await self.api.characters(page, query, rank or None)
+        if page == 1 and not query:
+            await self.api.event(user["id"], "open_section", "characters")
+        heading = "🧑‍🎤 <b>Personajlar</b>" + (f" — «{E(query)}»" if query else "") + (f" · {rank} daraja" if rank else "")
+        names = [btn(item["name"], "c:i:" + item["id"]) for item in data["items"]]
+        rows = [names[i:i + 2] for i in range(0, len(names), 2)]
+        ranks = [btn(("• " if r == rank else "") + (r or "Barchasi"), f"c:l:1:{r}") for r in ("", "S", "A")] \
+            if data["facets"]["ranks"] else []
+        text = heading + f"\n\nJami: {data['total']} ta." + ("" if data["items"] else "\n\nHech narsa topilmadi.")
+        await self._show(chat_id, message_id, text, kb([
+            *rows, pager_row(page, data["pages"], "c:l", f":{rank}" if rank else ""), ranks,
+            [btn("🔍 Qidirish", "q:characters")], back()]))
+
+    async def _character(self, chat_id: int, message_id: int | None, character_id: str, user: dict[str, Any]) -> None:
+        item = await self.api.character(character_id)
+        await self.api.event(user["id"], "view_item", "character", character_id)
+        profile = item.get("profile") or {}
+        lines = [f"🧑‍🎤 <b>{E(item['name'])}</b>" + (f" — {E(profile['subtitle'])}" if profile.get("subtitle") else "")]
+        facts = [("Daraja", item.get("rank")), ("Element", item.get("element")), ("Roli", profile.get("role")),
+                 ("Zarar turi", profile.get("damage_type"))]
+        lines += [f"<b>{label}:</b> {E(value)}" for label, value in facts if value]
+        for pair in (profile.get("build") or [])[:4]:
+            lines.append(f"<b>{E(pair['label'])}:</b> {E(pair['value'])}")
+        if profile.get("story"):
+            lines.append("\n" + E(clip(profile["story"][0]["text"], 350)))
+        elif item.get("notes", {}) and item["notes"].get("story"):
+            lines.append("\n" + E(clip(item["notes"]["story"], 350)))
+        is_fav = await self._is_favorite(user["id"], "character", character_id)
+        related = [btn("🗡 " + arc["name"], "a:i:" + arc["id"]) for arc in item.get("related_arcs", [])[:2]]
+        guides = [btn("📘 " + clip(guide["title"], 30), "g:i:" + guide["id"]) for guide in item.get("related_guides", [])[:2]
+                  if len(("g:i:" + guide["id"]).encode()) <= 64]
+        await self._show(chat_id, message_id, clip("\n".join(lines), 1024), kb([
+            [self._fav_btn("character", character_id, is_fav)], related, guides,
+            [b for b in (url_btn("🌐 Saytda to‘liq profil", item.get("page_url")),
+                         url_btn("📊 Manba", item.get("source_url"))) if b],
+            back("c:l:1", "⬅️ Personajlar")]), photo=item.get("image"))
+
+    async def _arcs(self, chat_id: int, message_id: int | None, page: int, rank: str, user: dict[str, Any],
+                    query: str | None = None) -> None:
+        data = await self.api.arcs(page, query, rank or None)
+        if page == 1 and not query:
+            await self.api.event(user["id"], "open_section", "arcs")
+        names = [btn(("" if not item.get("rank") else item["rank"] + " · ") + item["name"], "a:i:" + item["id"])
+                 for item in data["items"]]
+        ranks = [btn(("• " if r == rank else "") + (r or "Barchasi"), f"a:l:1:{r}") for r in ("", "S", "A", "B")]
+        text = ("🗡 <b>Arc katalogi</b>" + (f" — «{E(query)}»" if query else "") + (f" · {rank} daraja" if rank else "")
+                + f"\n\nJami: {data['total']} ta." + ("" if data["items"] else "\n\nHech narsa topilmadi."))
+        await self._show(chat_id, message_id, text, kb([
+            *[names[i:i + 2] for i in range(0, len(names), 2)],
+            pager_row(page, data["pages"], "a:l", f":{rank}" if rank else ""), ranks,
+            [btn("🔍 Qidirish", "q:arcs")], back()]))
+
+    async def _arc(self, chat_id: int, message_id: int | None, arc_id: str, user: dict[str, Any]) -> None:
+        item = await self.api.arc(arc_id)
+        await self.api.event(user["id"], "view_item", "arc", arc_id)
+        lines = [f"🗡 <b>{E(item['name'])}</b>"]
+        if item.get("rank") or item.get("arc_type"):
+            lines.append(" · ".join(E(v) for v in (item.get("rank") and item["rank"] + " daraja", item.get("arc_type")) if v))
+        for pair in item.get("stats") or []:
+            lines.append(f"<b>{E(pair['label'])}:</b> {E(pair['value'])}")
+        for effect in item.get("effects") or []:
+            lines.append(E(effect))
+        if item.get("notes"):
+            lines += [E(value) for value in item["notes"].values() if value]
+        if not item.get("stats") and not item.get("effects"):
+            lines.append("Batafsil ko‘rsatkichlar manba sahifasida.")
+        users = [btn("🧑‍🎤 " + c["name"], "c:i:" + c["id"]) for c in item.get("recommended_for", [])[:4]]
+        if users:
+            lines.append("\n<b>Tavsiya etiladigan personajlar:</b>")
+        is_fav = await self._is_favorite(user["id"], "arc", arc_id)
+        await self._show(chat_id, message_id, clip("\n".join(lines), 1024), kb([
+            [self._fav_btn("arc", arc_id, is_fav)], users[:2], users[2:],
+            [b for b in (url_btn("📊 Manba", item.get("stats_source") or item.get("source_url")),) if b],
+            back("a:l:1", "⬅️ Arclar")]), photo=item.get("image"))
+
+    # ----- guides and videos -----------------------------------------------------------------------------
+    async def _guides(self, chat_id: int, message_id: int | None, page: int, category: str, user: dict[str, Any],
+                      query: str | None = None) -> None:
+        data = await self.api.guides(page, category or None, query)
+        if page == 1 and not query:
+            await self.api.event(user["id"], "open_section", "guides")
+        rows = [[btn(clip(item["title"], 40), "g:i:" + item["id"])] for item in data["items"]
+                if len(("g:i:" + item["id"]).encode()) <= 64]
+        filters = [btn(("• " if code == category else "") + label, f"g:l:1:{code}") for label, code in GUIDE_FILTERS]
+        text = ("📘 <b>Qo‘llanmalar</b>" + (f" — «{E(query)}»" if query else "") +
+                "\n\nBoshlang‘ich maslahatlar, shahar hayoti va rasmli missiya yechimlari." +
+                ("" if data["items"] else "\n\nHech narsa topilmadi."))
+        await self._show(chat_id, message_id, text, kb([
+            *rows, pager_row(page, data["pages"], "g:l", f":{category}" if category else ""),
+            filters[:2], filters[2:], [btn("🔍 Qidirish", "q:guides")], back()]))
+
+    async def _guide(self, chat_id: int, message_id: int | None, guide_id: str, user: dict[str, Any]) -> None:
+        item = await self.api.guide(guide_id)
+        await self.api.event(user["id"], "view_item", "guide", guide_id)
+        lines = [f"📘 <b>{E(item['title'])}</b>", f"<i>{E(item['category_label'])}</i>"]
+        if item.get("description"):
+            lines.append(E(item["description"]))
+        for number, step in enumerate(item.get("steps") or [], start=1):
+            title = f"<b>{E(step['title'])}</b>\n" if step.get("title") else ""
+            lines.append(f"{number}. {title}{E(step.get('text') or '')}")
+        is_fav = await self._is_favorite(user["id"], "guide", guide_id)
+        await self._show(chat_id, message_id, clip("\n\n".join(lines), 4000), kb([
+            [self._fav_btn("guide", guide_id, is_fav)],
+            [b for b in (url_btn("🖼 Rasmli qo‘llanma saytda", item.get("page_url")),) if b],
+            back("g:l:1", "⬅️ Qo‘llanmalar")]))
+
+    async def _videos(self, chat_id: int, message_id: int | None, page: int, user: dict[str, Any],
+                      query: str | None = None) -> None:
+        data = await self.api.videos(page, query)
+        if page == 1 and not query:
+            await self.api.event(user["id"], "open_section", "videos")
+        rows = [[btn("🎬 " + clip(item["title"], 40), "v:i:" + item["youtube_id"])] for item in data["items"]]
+        text = ("🎬 <b>Videoqo‘llanmalar</b>" + (f" — «{E(query)}»" if query else "") +
+                "\n\nnteuzb jamoasining o‘zbekcha videolari, rasmiy videolar va missiya yechimlari." +
+                ("" if data["items"] else "\n\nHech narsa topilmadi."))
+        await self._show(chat_id, message_id, text, kb([*rows, pager_row(page, data["pages"], "v:l"),
+                                                        [btn("🔍 Qidirish", "q:videos")], back()]))
+
+    async def _video(self, chat_id: int, message_id: int | None, youtube_id: str, user: dict[str, Any]) -> None:
+        data = await self.api.videos(1)
+        pages, items = data["pages"], list(data["items"])
+        for page in range(2, min(pages, 10) + 1):
+            items += (await self.api.videos(page))["items"]
+        item = next((video for video in items if video["youtube_id"] == youtube_id), None)
+        if item is None:
+            raise BackendError(404)
+        await self.api.event(user["id"], "view_item", "video", item["id"])
+        is_fav = await self._is_favorite(user["id"], "video", item["youtube_id"])
+        text = f"🎬 <b>{E(item['title'])}</b>\n<i>{E(item['category_label'])}</i>\n\n{E(item['description'])}"
+        await self._show(chat_id, message_id, clip(text, 1024), kb([
+            [url_btn("▶️ YouTube’da ko‘rish", item["url"])], [self._fav_btn("video", item["youtube_id"], is_fav)],
+            back("v:l:1", "⬅️ Videolar")]), photo=item.get("thumbnail"))
+
+    # ----- game, favourites, settings ------------------------------------------------------------
+    async def _game(self, chat_id: int, message_id: int | None, user: dict[str, Any]) -> None:
+        data = await self.api.game()
+        await self.api.event(user["id"], "open_section", "game")
+        lines = ["🎮 <b>Neverness to Everness</b>",
+                 f"Joriy versiya: <b>{E(data['version'] or 'noma’lum')}</b>"]
+        if data["active_banners"]:
+            lines.append("\n<b>Faol bannerlar va tadbirlar</b> (Toshkent vaqti):")
+            for banner in data["active_banners"][:8]:
+                lines.append(f"• <b>{E(banner['title'])}</b> — {fmt_date(banner['end'])} gacha\n  {E(banner.get('description') or '')}")
+        else:
+            lines.append("\nHozir faol banner haqida ma’lumot yo‘q.")
+        await self._show(chat_id, message_id, "\n".join(lines), kb([
+            [b for b in (url_btn("🌐 Rasmiy sayt", "https://nte.perfectworld.com/en/"),
+                         url_btn("📥 Yuklab olish", self.site_url + "/yuklash.html")) if b], back()]))
+
+    async def _is_favorite(self, telegram_id: int, item_type: str, item_id: str) -> bool:
+        try:
+            items = (await self.api.favorites(telegram_id, item_type))["items"]
+        except BackendError:
+            return False
+        return any(item["item_id"] == item_id for item in items)
+
+    def _fav_btn(self, item_type: str, item_id: str, is_fav: bool) -> dict[str, Any]:
+        return btn("💔 Sevimlilardan olib tashlash" if is_fav else "⭐ Sevimlilarga qo‘shish", f"f:{item_type}:{item_id}")
+
+    async def _toggle_favorite(self, chat_id: int, message_id: int | None, item_type: str, item_id: str,
+                               user: dict[str, Any]) -> str:
+        if item_type not in FAV_TYPES:
+            return "Bu tugma eskirgan."
+        if await self._is_favorite(user["id"], item_type, item_id):
+            await self.api.remove_favorite(user["id"], item_type, item_id)
+            result = "Sevimlilardan olib tashlandi"
+        else:
+            title = await self._title_for(item_type, item_id)
+            await self.api.add_favorite(user["id"], item_type, item_id, title)
+            result = "⭐ Sevimlilarga qo‘shildi"
+        await self._route(FAV_TYPES[item_type][1] + item_id, chat_id, None if item_type in ("character", "arc", "video", "news")
+                          else message_id, user)
+        return result
+
+    async def _title_for(self, item_type: str, item_id: str) -> str:
+        if item_type == "news":
+            return (await self.api.news_item(item_id))["title"]
+        if item_type == "character":
+            return (await self.api.character(item_id))["name"]
+        if item_type == "arc":
+            return (await self.api.arc(item_id))["name"]
+        if item_type == "guide":
+            return (await self.api.guide(item_id))["title"]
+        videos = (await self.api.videos(1, None))["items"]
+        return next((v["title"] for v in videos if v["youtube_id"] == item_id), "Video")
+
+    async def _favorites(self, chat_id: int, message_id: int | None, user: dict[str, Any]) -> None:
+        items = (await self.api.favorites(user["id"]))["items"]
+        await self.api.event(user["id"], "open_section", "favorites")
+        rows = []
+        for item in items[:30]:
+            icon, prefix = FAV_TYPES.get(item["item_type"], ("•", ""))
+            data = prefix + item["item_id"]
+            if prefix and len(data.encode()) <= 64:
+                rows.append([btn(f"{icon} {clip(item['title'], 40)}", data)])
+        text = ("⭐ <b>Sevimlilar</b>\n\nSaqlanganlar bot va Mini App’da bir xil ko‘rinadi." if items else
+                "⭐ <b>Sevimlilar</b>\n\nHozircha bo‘sh. Yangilik, personaj, Arc, qo‘llanma yoki video sahifasida "
+                "«⭐ Sevimlilarga qo‘shish» tugmasini bosing.")
+        await self._show(chat_id, message_id, text, kb([*rows, back()]))
+
+    async def _settings(self, chat_id: int, message_id: int | None, user: dict[str, Any]) -> None:
+        prefs = await self.api.preferences(user["id"])
+        rows = [[btn(("✅ " if prefs[key] else "❌ ") + label, f"s:t:{key}")] for key, label in PREF_LABELS.items()]
+        text = ("🔔 <b>Bildirishnomalar</b>\n\nQaysi xabarlarni olishni tanlang. Tugmani bossangiz, holati o‘zgaradi.\n"
+                "Bir xil xabar ikki marta yuborilmaydi.")
+        await self._show(chat_id, message_id, text, kb([*rows, back()]))
+
+    async def _toggle_pref(self, chat_id: int, message_id: int | None, key: str, user: dict[str, Any]) -> str:
+        if key not in PREF_LABELS:
+            return "Bu tugma eskirgan."
+        current = await self.api.preferences(user["id"])
+        updated = await self.api.preferences(user["id"], {key: not current[key]})
+        await self._settings(chat_id, message_id, user)
+        return f"{PREF_LABELS[key]}: {'yoqildi' if updated[key] else 'o‘chirildi'}"
+
+    async def _profile(self, chat_id: int, message_id: int | None, user: dict[str, Any]) -> None:
+        profile = await self.api.profile(user["id"])
+        name = " ".join(filter(None, [profile.get("first_name"), profile.get("last_name")])) or "—"
+        text = ("⚙️ <b>Sozlamalar va profil</b>\n\n"
+                f"<b>Ism:</b> {E(name)}\n<b>Telegram:</b> {('@' + E(profile['username'])) if profile.get('username') else '—'}\n"
+                f"<b>Ro‘yxatdan o‘tgan:</b> {fmt_date(profile['registered_at'])}\n"
+                f"<b>Sevimlilar:</b> {profile['favorites_count']} ta\n\n"
+                "Hisobingizni o‘chirish uchun Mini App → Profil bo‘limidan foydalaning.")
+        rows = [[btn("🔔 Bildirishnomalar", "s:v"), btn("⭐ Sevimlilar", "fav")], [btn("✍️ Fikr yoki xato yuborish", "fb")]]
+        if self.mini_app_url:
+            rows.append([{"text": "📱 Mini App", "web_app": {"url": self.mini_app_url}}])
+        await self._show(chat_id, message_id, text, kb([*rows, back()]))
+
+    async def _help(self, chat_id: int, message_id: int | None) -> None:
+        commands = "\n".join(f"/{name} — {description}" for name, description in COMMANDS)
+        text = ("❓ <b>Yordam</b>\n\n" + commands +
+                "\n\nIstalgan vaqtda personaj, Arc yoki qo‘llanma nomini yozsangiz, bot uni qidiradi.\n"
+                "Promokodlar faqat nteuzb jamoasi tekshirgan manbalardan olinadi. Mukofot va muddat manbada bo‘lmasa, "
+                "biz ularni taxmin qilmaymiz.\n\nSayt: nteuzb.netlify.app · Jamoa chati: @nteuzbchat")
+        await self._show(chat_id, message_id, text, kb([[btn("✍️ Fikr yuborish", "fb")], back()]))
+
+    async def _ask_feedback(self, chat_id: int, message_id: int | None) -> None:
+        self.states[chat_id] = ("feedback", time.monotonic() + 600)
+        await self.tg.send_message(chat_id, "✍️ Fikringizni yoki topgan xatoingizni bitta xabarda yozing (5–2000 belgi).\n"
+                                            "Bekor qilish: /cancel")
+
+    async def _save_feedback(self, chat_id: int, user: dict[str, Any], text: str) -> None:
+        if not 5 <= len(text) <= 2000:
+            await self.tg.send_message(chat_id, "Xabar 5 dan 2000 belgigacha bo‘lishi kerak. Qayta yozing yoki /cancel.")
+            return
+        self.states.pop(chat_id, None)
+        try:
+            await self.api.feedback(user["id"], text)
+        except BackendError as error:
+            message = "Bir soatda 5 tadan ortiq xabar yuborib bo‘lmaydi." if error.status == 429 else ERROR_TEXT
+            await self.tg.send_message(chat_id, message, reply_markup=kb([back()]))
+            return
+        await self.tg.send_message(chat_id, "✅ Rahmat! Xabaringiz jamoaga yetkazildi.", reply_markup=kb([back()]))
+
+    # ----- search ------------------------------------------------------------------------------------
+    async def _search_section(self, chat_id: int, section: str, text: str) -> None:
+        query = text[:80]
+        user = {"id": chat_id}
+        handlers = {"news": lambda: self._news_list(chat_id, None, 1, "", user, query),
+                    "characters": lambda: self._characters(chat_id, None, 1, "", user, query),
+                    "arcs": lambda: self._arcs(chat_id, None, 1, "", user, query),
+                    "guides": lambda: self._guides(chat_id, None, 1, "", user, query),
+                    "videos": lambda: self._videos(chat_id, None, 1, user, query)}
+        try:
+            await handlers.get(section, lambda: self._global_search(chat_id, query))()
+        except BackendError:
+            await self.tg.send_message(chat_id, ERROR_TEXT, reply_markup=kb([back()]))
+
+    async def _global_search(self, chat_id: int, text: str) -> None:
+        query = text[:80]
+        if len(query) < 2:
+            await self.tg.send_message(chat_id, "Qidirish uchun kamida 2 ta harf yozing.", reply_markup=self._menu_markup())
+            return
+        try:
+            characters, arcs, guides = (await self.api.characters(1, query))["items"][:4], \
+                (await self.api.arcs(1, query))["items"][:4], (await self.api.guides(1, None, query))["items"][:4]
+        except BackendError:
+            await self.tg.send_message(chat_id, ERROR_TEXT, reply_markup=kb([back()]))
+            return
+        rows = [[btn("🧑‍🎤 " + c["name"], "c:i:" + c["id"])] for c in characters]
+        rows += [[btn("🗡 " + a["name"], "a:i:" + a["id"])] for a in arcs]
+        rows += [[btn("📘 " + clip(g["title"], 40), "g:i:" + g["id"])] for g in guides if len(("g:i:" + g["id"]).encode()) <= 64]
+        text_out = (f"🔍 «{E(query)}» bo‘yicha natijalar:" if rows else
+                    f"🔍 «{E(query)}» bo‘yicha hech narsa topilmadi. Nomning inglizcha yozilishini sinab ko‘ring.")
+        await self.tg.send_message(chat_id, text_out, reply_markup=kb([*rows, back()]))
