@@ -29,3 +29,11 @@
 
 Not covered (see REPORT.md): an automated dependency audit (pip-audit/npm audit need network) and
 penetration testing against a deployed environment.
+
+## Admin sign-in from Telegram (`/admin`)
+- `/admin <password>` (SuperAdmin, `NTE_ADMIN_PASSWORD`) or `/admin <login> <password>` links the Telegram account once.
+  The bot deletes that message immediately; attempts are limited to 5 per 15 minutes per Telegram account and audited.
+- A bare `/admin` then returns a **single-use** link that expires in **2 minutes**. Opening it shows a confirm button
+  (GET never signs in, so link previews/prefetchers cannot use it); the POST creates a normal admin session cookie.
+- A link is revoked automatically when the password changes or the admin account is deactivated; `/admin uzish` unlinks.
+- `/admin` is not listed in the bot's command menu.
