@@ -281,3 +281,26 @@ async def test_text_search_uses_every_section(bot, telegram) -> None:  # noqa: A
     await bot.handle_update(message("umbrella"))
     data = {b.get("callback_data") for b in telegram.buttons(telegram.last("sendMessage"))}
     assert "a:i:arc_fork_yuren" in data
+
+
+async def test_admin_command_links_deletes_password_and_gives_one_time_link(bot, telegram) -> None:  # noqa: ANN001
+    from apps.backend.tests.conftest import ADMIN_PASSWORD
+    await bot.handle_update(message("/admin"))
+    assert "/admin parol" in telegram.last("sendMessage")["text"]
+    await bot.handle_update(message("/admin wrong-password-1234567890"))
+    assert telegram.last("deleteMessage"), "a message with a password is deleted"
+    assert "noto‘g‘ri" in telegram.last("sendMessage")["text"]
+    await bot.handle_update(message(f"/admin {ADMIN_PASSWORD}"))
+    sent = telegram.last("sendMessage")
+    assert ADMIN_PASSWORD not in sent["text"]
+    link = sent["reply_markup"]["inline_keyboard"][0][0]["url"]
+    assert "/api/v1/admin/telegram-login?t=" in link and "SuperAdmin" in sent["text"]
+    deletes = sum(1 for name, _ in telegram.calls if name == "deleteMessage")
+    await bot.handle_update(message("/admin"))
+    assert "telegram-login?t=" in telegram.last("sendMessage")["reply_markup"]["inline_keyboard"][0][0]["url"]
+    assert sum(1 for name, _ in telegram.calls if name == "deleteMessage") == deletes, "bare /admin is not deleted"
+    await bot.handle_update(message("/admin uzish"))
+    assert "uzildi" in telegram.last("sendMessage")["text"]
+    await bot.handle_update(message("/admin"))
+    assert "/admin parol" in telegram.last("sendMessage")["text"]
+    assert "admin" not in {name for name, _ in COMMANDS}, "/admin is not advertised in the command menu"

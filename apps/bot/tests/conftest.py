@@ -55,6 +55,9 @@ class FakeTelegram:
     async def edit_message_text(self, chat_id: int, message_id: int, text: str, **extra: Any) -> Any:
         return await self._record("editMessageText", {"chat_id": chat_id, "message_id": message_id, "text": text, **extra})
 
+    async def delete_message(self, chat_id: int, message_id: int) -> Any:
+        return await self._record("deleteMessage", {"chat_id": chat_id, "message_id": message_id})
+
     async def answer_inline_query(self, inline_query_id: str, results: list[dict[str, Any]], **extra: Any) -> Any:
         assert len(results) <= 50
         for result in results:
