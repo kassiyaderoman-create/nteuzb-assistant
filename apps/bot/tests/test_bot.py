@@ -214,7 +214,8 @@ async def test_group_commands_answer_and_register_the_group(bot, telegram, app) 
     reply = telegram.last("sendMessage")
     assert "<b>Adler</b>" in reply["text"] and reply["reply_markup"]["inline_keyboard"][0][0]["url"].endswith("start=c_adler")
     await bot.handle_update(group_message("/personaj"))
-    assert "/personaj Adler" in telegram.last("sendMessage")["text"]
+    prompt = telegram.last("sendMessage")
+    assert "javob qilib" in prompt["text"] and prompt["reply_markup"]["force_reply"] is True
     await bot.handle_update(group_message("/yangilik"))
     assert "yangiliklar" in telegram.last("sendMessage")["text"].lower()
     group = await app.state.nteuzb.db.run(lambda c: c.one("SELECT * FROM group_chats WHERE chat_id = -100777"))
@@ -383,3 +384,40 @@ async def test_admin_broadcast_preview_then_send(bot, telegram, app) -> None:  #
     await bot.handle_update(message("/cancel"))
     await bot.handle_update(message("Adler"))
     assert "kishiga" not in telegram.last("sendMessage")["text"], "after /cancel text is a normal search again"
+
+
+def reply_to_bot(text: str, prompt: str, chat_id: int = -100777) -> dict:
+    update = group_message(text, chat_id=chat_id)
+    update["message"]["reply_to_message"] = {"message_id": 5, "text": prompt,
+                                             "from": {"id": 1, "is_bot": True, "username": "NTEUZB_assistant_bot"}}
+    return update
+
+
+async def test_group_reply_flow_arc_search_guides_and_game(bot, telegram) -> None:  # noqa: ANN001
+    from apps.bot.handlers import GROUP_PROMPTS
+    await bot.handle_update(group_message("/characters@NTEUZB_assistant_bot"))
+    prompt = telegram.last("sendMessage")["text"]
+    await bot.handle_update(reply_to_bot("Adler", prompt))
+    card = telegram.last("sendMessage")
+    assert "<b>Adler</b>" in card["text"] and "Jihozlash tavsiyasi" in card["text"]
+    preview = card["link_preview_options"]  # the test site serves http://, production https:// (shown above the text)
+    assert preview.get("url", "").endswith("adler.webp") or preview == {"is_disabled": True}
+    before = len(telegram.calls)
+    await bot.handle_update(reply_to_bot("Adler", "some other bot text"))
+    await bot.handle_update(group_message("Adler"))
+    assert len(telegram.calls) == before, "plain messages and replies to other texts are ignored"
+    await bot.handle_update(group_message("/arc Umbrella"))
+    arc = telegram.last("sendMessage")
+    assert "<b>Umbrella</b>" in arc["text"] and "Adler" in arc["text"], "Arc card lists who it suits"
+    assert arc["reply_markup"]["inline_keyboard"][0][0]["url"].endswith("start=a_arc_fork_yuren")
+    await bot.handle_update(reply_to_bot("umbrella", GROUP_PROMPTS["search"]))
+    found = telegram.last("sendMessage")["text"]
+    assert "Arclar" in found and "start=a_arc_fork_yuren" in found
+    await bot.handle_update(group_message("/arc zzqqxx"))
+    assert "topilmadi" in telegram.last("sendMessage")["text"]
+    await bot.handle_update(group_message("/qollanma"))
+    assert "Qo‘llanmalar" in telegram.last("sendMessage")["text"]
+    await bot.handle_update(group_message("/versiya"))
+    assert "1.5" in telegram.last("sendMessage")["text"]
+    await bot.handle_update(group_message("/yordam"))
+    assert "/arc Umbrella" in telegram.last("sendMessage")["text"]
