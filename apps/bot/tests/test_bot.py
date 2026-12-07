@@ -1,0 +1,227 @@
+"""Bot commands, menus and callbacks end to end: bot -> real API -> real website worker."""
+
+from __future__ import annotations
+
+import pytest
+
+from apps.bot.handlers import COMMANDS, MENU
+from apps.bot.main import Dispatcher, create_webhook_app
+from apps.bot.config import load_bot_settings
+from apps.backend.app.config import ConfigError
+from apps.backend.tests.asgi_client import AsgiClient
+from .conftest import callback, message
+
+pytestmark = pytest.mark.anyio
+
+
+async def test_start_registers_once_and_shows_full_menu(bot, telegram, app) -> None:  # noqa: ANN001
+    await bot.handle_update(message("/start"))
+    welcome = telegram.last("sendMessage")
+    assert "Assalomu alaykum, <b>Dilnoza</b>" in welcome["text"]
+    data = {b.get("callback_data") for b in telegram.buttons(welcome)}
+    assert {d for row in MENU for _, d in row} <= data
+    assert telegram.buttons(welcome)[0]["web_app"]["url"] == "https://miniapp.example"
+    await bot.handle_update(message("/start"))
+    assert "Yana xush kelibsiz" in telegram.last("sendMessage")["text"]
+    count = await app.state.nteuzb.db.run(lambda c: c.scalar("SELECT COUNT(*) AS n FROM users WHERE telegram_id = 9001"))
+    assert count == 1
+
+
+async def test_every_menu_button_answers(bot, telegram) -> None:  # noqa: ANN001
+    await bot.handle_update(message("/start"))
+    for row in MENU:
+        for label, data in row:
+            await bot.handle_update(callback(data))
+            screen = telegram.last_screen()
+            assert "Ma’lumotni hozir yuklab bo‘lmadi" not in screen["text" if "text" in screen else "caption"], label
+            assert telegram.last("answerCallbackQuery")["callback_query_id"]
+
+
+async def test_news_list_detail_paging_and_filters(bot, telegram) -> None:  # noqa: ANN001
+    await bot.handle_update(callback("n:l:1"))
+    screen = telegram.last_screen()
+    assert screen["text"].startswith("📰 <b>Yangiliklar</b>")
+    item_buttons = [b for b in telegram.buttons() if b.get("callback_data", "").startswith("n:i:")]
+    assert len(item_buttons) == 5
+    assert any(b.get("callback_data") == "n:l:2" for b in telegram.buttons())
+    await bot.handle_update(callback(item_buttons[0]["callback_data"]))
+    detail = telegram.last_screen()
+    body = detail.get("text") or detail.get("caption")
+    assert "📰 <b>" in body and any(b.get("url", "").startswith("https://") for b in telegram.buttons(detail))
+    await bot.handle_update(callback("n:l:1:update"))
+    assert "Yangilanish" in telegram.last_screen()["text"]
+
+
+async def test_promocodes_copy_buttons_and_no_invented_rewards(bot, telegram, site_url) -> None:  # noqa: ANN001
+    import uuid
+    from apps.backend.tests.conftest import site_write
+
+    code = "BOT" + uuid.uuid4().hex[:6].upper()
+    site_write(site_url, {"action": "save", "kind": "promos", "id": str(uuid.uuid4()), "mode": "create",
+                          "fields": {"title": code, "url": "https://t.me/nteuzb/3", "expiry": "2099-12-31"}})
+    bot.api.http.client.app.state.nteuzb.content._cache.clear()
+    await bot.handle_update(callback("p:l:active"))
+    screen = telegram.last_screen()
+    assert f"<code>{code}</code>" in screen["text"] and "Mukofot: manbada ko‘rsatilmagan" in screen["text"]
+    copy = [b for b in telegram.buttons() if "copy_text" in b]
+    assert {"text": code} in [b["copy_text"] for b in copy]
+    await bot.handle_update(callback("p:l:expired"))
+    assert "Muddati o‘tgan" in telegram.last_screen()["text"]
+
+
+async def test_character_detail_photo_favorite_and_related(bot, telegram) -> None:  # noqa: ANN001
+    await bot.handle_update(callback("c:l:1"))
+    assert any(b.get("callback_data") == "c:i:adler" for b in telegram.buttons())
+    await bot.handle_update(callback("c:i:adler"))
+    screen = telegram.last_screen()
+    caption = screen.get("caption") or screen.get("text")
+    assert "<b>Adler</b> — Alois V." in caption and "Qalqon va himoya" in caption
+    assert any(b.get("callback_data") == "a:i:arc_fork_yuren" for b in telegram.buttons(screen))
+    await bot.handle_update(callback("f:character:adler"))
+    assert telegram.last("answerCallbackQuery")["text"] == "⭐ Sevimlilarga qo‘shildi"
+    assert any("Sevimlilardan olib tashlash" in b["text"] for b in telegram.buttons())
+    await bot.handle_update(callback("fav"))
+    assert any(b.get("callback_data") == "c:i:adler" for b in telegram.buttons())
+    await bot.handle_update(callback("f:character:adler"))
+    assert telegram.last("answerCallbackQuery")["text"] == "Sevimlilardan olib tashlandi"
+
+
+async def test_arcs_guides_videos_game(bot, telegram) -> None:  # noqa: ANN001
+    await bot.handle_update(callback("a:l:1:S"))
+    assert "S daraja" in telegram.last_screen()["text"]
+    await bot.handle_update(callback("a:i:arc_fork_yuren"))
+    arc = telegram.last_screen()
+    assert "Umbrella" in (arc.get("caption") or arc["text"])
+    assert any(b.get("callback_data") == "c:i:adler" for b in telegram.buttons(arc))
+    await bot.handle_update(callback("g:l:1:mission"))
+    guide_button = next(b for b in telegram.buttons() if b.get("callback_data", "").startswith("g:i:"))
+    await bot.handle_update(callback(guide_button["callback_data"]))
+    assert "1. <b>" in telegram.last_screen()["text"]
+    await bot.handle_update(callback("v:l:1"))
+    video_button = next(b for b in telegram.buttons() if b.get("callback_data", "").startswith("v:i:"))
+    await bot.handle_update(callback(video_button["callback_data"]))
+    assert any(b.get("url", "").startswith("https://www.youtube.com/watch?v=") for b in telegram.buttons())
+    await bot.handle_update(callback("game"))
+    assert "Joriy versiya: <b>1.5</b>" in telegram.last_screen()["text"]
+
+
+async def test_notification_settings_persist_and_sync_with_api(bot, telegram, app) -> None:  # noqa: ANN001
+    await bot.handle_update(message("/settings"))
+    assert "✅ Yangiliklar" in [b["text"] for b in telegram.buttons()]
+    await bot.handle_update(callback("s:t:news"))
+    assert telegram.last("answerCallbackQuery")["text"] == "Yangiliklar: o‘chirildi"
+    assert "❌ Yangiliklar" in [b["text"] for b in telegram.buttons()]
+    prefs = await app.state.nteuzb.db.run(lambda c: c.one(
+        "SELECT p.news FROM notification_preferences p JOIN users u ON u.id = p.user_id WHERE u.telegram_id = 9001"))
+    assert prefs["news"] == 0
+
+
+async def test_feedback_flow_and_cancel(bot, telegram, app) -> None:  # noqa: ANN001
+    await bot.handle_update(message("/feedback"))
+    await bot.handle_update(message("abc"))
+    assert "5 dan 2000" in telegram.last("sendMessage")["text"]
+    await bot.handle_update(message("Adler sahifasida xato bor"))
+    assert telegram.last("sendMessage")["text"].startswith("✅ Rahmat")
+    stored = await app.state.nteuzb.db.run(lambda c: c.one("SELECT source, message FROM feedback ORDER BY id DESC LIMIT 1"))
+    assert stored == {"source": "bot", "message": "Adler sahifasida xato bor"}
+    await bot.handle_update(message("/feedback"))
+    await bot.handle_update(message("/cancel"))
+    await bot.handle_update(message("Adler"))
+    assert "natijalar" in telegram.last("sendMessage")["text"], "after cancel, text is a search again"
+
+
+async def test_search_and_unknown_input(bot, telegram) -> None:  # noqa: ANN001
+    await bot.handle_update(message("umbrella"))
+    assert any(b.get("callback_data") == "a:i:arc_fork_yuren" for b in telegram.buttons())
+    await bot.handle_update(message("zzzzqqqq"))
+    assert "hech narsa topilmadi" in telegram.last("sendMessage")["text"]
+    await bot.handle_update(callback("q:characters"))
+    await bot.handle_update(message("elyms"))
+    assert any(b.get("callback_data") == "c:i:elyms" for b in telegram.buttons())
+    await bot.handle_update(message("/unknowncmd"))
+    assert "Bunday buyruq yo‘q" in telegram.last("sendMessage")["text"]
+    await bot.handle_update(callback("x:y:z"))
+    assert telegram.last("answerCallbackQuery")["text"] == "Bu tugma eskirgan. /menu ni bosing."
+    await bot.handle_update(callback("c:i:does-not-exist"))
+    assert "topilmadi" in telegram.last_screen()["text"]
+
+
+async def test_html_in_user_names_is_escaped(bot, telegram) -> None:  # noqa: ANN001
+    await bot.handle_update(message("/start", user_id=9100, first_name="<b>x</b>&"))
+    assert "&lt;b&gt;x&lt;/b&gt;&amp;" in telegram.last("sendMessage")["text"]
+
+
+async def test_blocked_users_and_backend_outage(bot, telegram, app) -> None:  # noqa: ANN001
+    await bot.handle_update(message("/start", user_id=9200))
+    await app.state.nteuzb.db.run(lambda c: c.execute("UPDATE users SET is_blocked = 1 WHERE telegram_id = 9200"))
+    await bot.handle_update(message("/start", user_id=9200))
+    assert "cheklangan" in telegram.last("sendMessage")["text"]
+    telegram.blocked.add(9300)
+    await bot.handle_update(message("/start", user_id=9300))  # 403 from Telegram -> user marked, no crash
+    assert await app.state.nteuzb.db.run(lambda c: c.scalar("SELECT bot_blocked FROM users WHERE telegram_id = 9300")) == 1
+    bot.api.secret = "wrong-secret"  # simulate API unavailable/misconfigured
+    bot.known.clear()
+    await bot.handle_update(message("/news", user_id=9400))
+    assert "yuklab bo‘lmadi" in telegram.last("sendMessage")["text"]
+
+
+async def test_throttle_and_group_chats_ignored(bot, telegram) -> None:  # noqa: ANN001
+    group = message("/start")
+    group["message"]["chat"]["type"] = "group"
+    before = len(telegram.calls)
+    await bot.handle_update(group)
+    assert len(telegram.calls) == before
+    for _ in range(25):
+        await bot.handle_update(callback("noop", user_id=9500))
+    assert telegram.last("answerCallbackQuery")["text"] == "Biroz sekinroq 🙂"
+
+
+async def test_dispatcher_dedup_and_webhook_secret(bot, telegram) -> None:  # noqa: ANN001
+    dispatcher = Dispatcher(bot)
+    assert not dispatcher.is_duplicate(1) and dispatcher.is_duplicate(1)
+    secret = "W" * 10 + "e5Rt8YuI0pQaSdFgHjKlZx"
+    settings = load_bot_settings({"BOT_TOKEN": "123456789:AAH" + "x9Lk2Qw8Er5Ty1Ui7Op3As6Df0Gh4Jk2Lz",
+                                  "BOT_INTERNAL_SECRET": "Kx81" + "a9Fz" * 8, "BOT_MODE": "webhook",
+                                  "WEBHOOK_URL": "https://bot.example/telegram/webhook", "WEBHOOK_SECRET": secret})
+    webhook = create_webhook_app(settings, bot=bot, telegram=telegram, register=False)
+    client = AsgiClient(webhook)
+    import anyio
+
+    async with anyio.create_task_group() as group:
+        lifespan_messages = [{"type": "lifespan.startup"}]
+        sent: list[dict] = []
+
+        async def receive():  # noqa: ANN202
+            if lifespan_messages:
+                return lifespan_messages.pop()
+            await anyio.sleep_forever()
+
+        async def send(event):  # noqa: ANN001, ANN202
+            sent.append(event)
+
+        group.start_soon(webhook, {"type": "lifespan", "asgi": {"version": "3.0"}, "state": {}}, receive, send)
+        while not sent:
+            await anyio.sleep(0.01)
+        assert (await client.post("/telegram/webhook", json=message("/help"))).status == 401
+        wrong = await client.post("/telegram/webhook", json=message("/help"),
+                                  headers={"x-telegram-bot-api-secret-token": "nope"})
+        assert wrong.status == 401
+        ok = await client.post("/telegram/webhook", json=message("/help"), headers={"x-telegram-bot-api-secret-token": secret})
+        assert ok.status == 200
+        for _ in range(100):
+            if any("Yordam" in p.get("text", "") for _, p in telegram.calls):
+                break
+            await anyio.sleep(0.02)
+        assert any("❓ <b>Yordam</b>" in p.get("text", "") for _, p in telegram.calls)
+        group.cancel_scope.cancel()
+
+
+def test_bot_config_validation() -> None:
+    with pytest.raises(ConfigError, match="BOT_TOKEN"):
+        load_bot_settings({"BOT_INTERNAL_SECRET": "Kx81" + "a9Fz" * 8})
+    with pytest.raises(ConfigError, match="WEBHOOK_URL"):
+        load_bot_settings({"BOT_TOKEN": "123456789:AAH" + "x9Lk2Qw8Er5Ty1Ui7Op3As6Df0Gh4Jk2Lz",
+                           "BOT_INTERNAL_SECRET": "Kx81" + "a9Fz" * 8, "BOT_MODE": "webhook"})
+    settings = load_bot_settings({"BOT_TOKEN": "123456789:AAH" + "x9Lk2Qw8Er5Ty1Ui7Op3As6Df0Gh4Jk2Lz",
+                                  "BOT_INTERNAL_SECRET": "Kx81" + "a9Fz" * 8, "MINI_APP_URL": "http://insecure"})
+    assert settings.mini_app_url == "" and len(COMMANDS) >= 10
