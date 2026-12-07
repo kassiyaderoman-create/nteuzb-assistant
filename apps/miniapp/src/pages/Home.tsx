@@ -30,6 +30,10 @@ export function Home() {
           {game.data.active_banners.length ? <span className="pill">{game.data.active_banners.length} ta faol banner</span> : null}</p> : null}
       </section>
 
+      <Link to="/search" className="search-entry">
+        <span aria-hidden="true">⌕</span><span>Personaj, Arc, qo‘llanma yoki promokod qidirish</span>
+      </Link>
+
       <nav className="quick" aria-label="Tezkor o‘tish">
         {QUICK.map(([path, label, icon]) => (
           <Link key={path} to={path} className="quick-item"><span aria-hidden="true">{icon}</span>{label}</Link>
