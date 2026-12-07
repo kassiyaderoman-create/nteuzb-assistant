@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from apps.bot.handlers import COMMANDS, MENU
+from apps.bot.handlers import COMMANDS, MENU, REPLY_KEYBOARD
 from apps.bot.main import Dispatcher, create_webhook_app
 from apps.bot.config import load_bot_settings
 from apps.backend.app.config import ConfigError
@@ -25,6 +25,24 @@ async def test_start_registers_once_and_shows_full_menu(bot, telegram, app) -> N
     assert "Yana xush kelibsiz" in telegram.last("sendMessage")["text"]
     count = await app.state.nteuzb.db.run(lambda c: c.scalar("SELECT COUNT(*) AS n FROM users WHERE telegram_id = 9001"))
     assert count == 1
+
+
+async def test_start_sends_persistent_reply_keyboard_and_buttons_work(bot, telegram) -> None:  # noqa: ANN001
+    await bot.handle_update(message("/start"))
+    keyboard_message = [c for c in telegram.calls if c[0] == "sendMessage" and "keyboard" in (c[1].get("reply_markup") or {})]
+    assert keyboard_message, "reply keyboard was not sent"
+    markup = keyboard_message[-1][1]["reply_markup"]
+    assert markup["is_persistent"] and markup["resize_keyboard"]
+    assert [[b["text"] for b in row] for row in markup["keyboard"]] == [[label for label, _ in row] for row in REPLY_KEYBOARD]
+    for row in REPLY_KEYBOARD:
+        for label, data in row:
+            await bot.handle_update(message(label))
+            sent = telegram.last("sendMessage")
+            assert "Ma’lumotni hozir yuklab bo‘lmadi" not in sent.get("text", sent.get("caption", "")), label
+            if data == "search":
+                assert "Qidirish uchun" in sent["text"]
+    await bot.handle_update(message("🧑‍🎤 Personajlar"))
+    assert "Personajlar" in telegram.last_screen().get("text", "")
 
 
 async def test_every_menu_button_answers(bot, telegram) -> None:  # noqa: ANN001
