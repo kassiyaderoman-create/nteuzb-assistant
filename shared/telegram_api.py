@@ -80,6 +80,9 @@ class TelegramApi:
                                                    "parse_mode": "HTML", "link_preview_options": {"is_disabled": True},
                                                    **extra})
 
+    async def delete_message(self, chat_id: int, message_id: int) -> Any:
+        return await self.call("deleteMessage", {"chat_id": chat_id, "message_id": message_id})
+
     async def answer_inline_query(self, inline_query_id: str, results: list[dict[str, Any]], **extra: Any) -> Any:
         return await self.call("answerInlineQuery", {"inline_query_id": inline_query_id, "results": results, **extra})
 
