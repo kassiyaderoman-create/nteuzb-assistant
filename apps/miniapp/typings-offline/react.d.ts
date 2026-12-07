@@ -8,6 +8,7 @@ declare module "react" {
   export type FC<P = {}> = (props: P) => ReactElement | null;
   export interface RefObject<T> { current: T }
   export interface ChangeEvent<T = Element> { target: T; currentTarget: T }
+  export interface SyntheticEvent<T = Element> { target: EventTarget; currentTarget: T }
   export interface FormEvent<T = Element> { preventDefault(): void; currentTarget: T }
   export interface MouseEvent<T = Element> { preventDefault(): void; stopPropagation(): void; currentTarget: T }
   export interface KeyboardEvent<T = Element> { key: string; currentTarget: T; preventDefault(): void }
