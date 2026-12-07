@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import date
 from typing import Any
 
+import anyio
 import pytest
 
 from apps.backend.app.db import Database
@@ -154,3 +155,28 @@ async def test_worker_lease_allows_one_sender(db: Database, monkeypatch) -> None
     assert await db.run(lambda c: notify.acquire_lease(c, "notifications", 60))
     monkeypatch.setattr(notify, "WORKER_ID", "other-host:1")
     assert not await db.run(lambda c: notify.acquire_lease(c, "notifications", 60))
+
+
+async def add_group(db: Database, chat_id: int, promos: bool = True, news_on: bool = True) -> None:
+    await db.run(lambda c: c.execute(
+        "INSERT INTO group_chats (chat_id, title, chat_type, is_active, announce_promos, announce_news, created_at, updated_at) "
+        "VALUES (?, 'G', 'supergroup', 1, ?, ?, '2026-01-01', '2026-01-01')", (chat_id, int(promos), int(news_on))))
+
+
+async def test_groups_get_new_promos_and_news_once_and_removed_groups_stop(db: Database) -> None:
+    content = FakeContent()
+    await notify.detect_new_content(db, content)  # initialise
+    await add_group(db, -1001)
+    await add_group(db, -1002, news_on=False)
+    content.news_items = [news("g1")]
+    content.promo_items = [{"code": "GRP1", "status": "active", "expiry": None, "source_url": "https://t.me/nteuzb/9"}]
+    await notify.detect_new_content(db, content)
+    await notify.detect_new_content(db, content)
+    rows = await db.run(lambda c: c.all("SELECT chat_id, dedup_key FROM group_notifications ORDER BY chat_id, dedup_key"))
+    assert {(r["chat_id"], r["dedup_key"]) for r in rows} == {(-1001, "news:g1"), (-1001, "promo:GRP1"), (-1002, "promo:GRP1")}
+    telegram = FakeTelegram({-1002: TelegramError("sendMessage", 403, "Forbidden: bot was kicked from the supergroup chat")})
+    result = await notify.GroupSender(db, telegram, 28, sleep=lambda _: anyio.sleep(0)).send_batch()
+    assert result["sent"] == 2 and result["skipped"] == 1
+    assert any("GRP1" in text for chat, text in telegram.sent if chat == -1001)
+    active = await db.run(lambda c: c.scalar("SELECT is_active FROM group_chats WHERE chat_id = -1002"))
+    assert active == 0, "a group that removed the bot is not messaged again"
