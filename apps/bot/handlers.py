@@ -18,6 +18,7 @@ import time
 from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from urllib.parse import urlsplit
 
 from shared.telegram_api import TelegramError
 from .backend import Backend, BackendError
@@ -809,10 +810,15 @@ class BotApp:
             await self.tg.send_message(chat_id, replies.get(error.status, ERROR_TEXT))
             return
         minutes = max(1, int(data.get("expires_in", 120)) // 60)
+        parts = urlsplit(data["url"])
+        panel = f"{parts.scheme}://{parts.netloc}/admin-panel/"
         await self.tg.send_message(
             chat_id,
-            f"🔐 <b>Admin panel</b> · {E(data.get('role_label', ''))}\n\nHavola {minutes} daqiqa ishlaydi va faqat bir marta "
-            "ochiladi. Keyingi safar shunchaki /admin yozing.\nUlanishni bekor qilish: <code>/admin uzish</code>",
-            reply_markup=kb([[{"text": "🔐 Admin panelga kirish", "url": data["url"]}]]),
+            f"🔐 <b>Admin panel</b> · {E(data.get('role_label', ''))}\n\n"
+            "• <b>Telegram ichida ochish</b> — parolsiz, darhol kiradi.\n"
+            f"• <b>Brauzerda ochish</b> — havola {minutes} daqiqa ishlaydi va faqat bir marta ochiladi.\n\n"
+            "Keyingi safar shunchaki /admin yozing. Ulanishni bekor qilish: <code>/admin uzish</code>",
+            reply_markup=kb([[{"text": "🔐 Telegram ichida ochish", "web_app": {"url": panel}}],
+                             [{"text": "🌐 Brauzerda ochish", "url": data["url"]}]]),
             link_preview_options={"is_disabled": True})
 
