@@ -50,6 +50,12 @@ class Dispatcher:
             await self.bot.handle_update(update)
 
 
+BOT_DESCRIPTION = ("Neverness to Everness o‘yinchilari uchun o‘zbekcha yordamchi: yangiliklar, tasdiqlangan promokodlar, "
+                   "personajlar, Arc katalogi, qo‘llanmalar va videolar. Yangi promokod chiqsa, birinchi bo‘lib xabar olasiz.\n\n"
+                   "Boshlash uchun «Start» tugmasini bosing.")
+BOT_SHORT_DESCRIPTION = "NTE o‘zbekcha yordamchi: yangiliklar, promokodlar, personajlar va qo‘llanmalar."
+
+
 async def configure(telegram: TelegramApi, settings: BotSettings) -> None:
     await telegram.call("setMyCommands", {"commands": [{"command": c, "description": d} for c, d in COMMANDS],
                                           "language_code": "uz"})
@@ -57,6 +63,13 @@ async def configure(telegram: TelegramApi, settings: BotSettings) -> None:
     if settings.mini_app_url:
         await telegram.call("setChatMenuButton", {"menu_button": {"type": "web_app", "text": "Mini App",
                                                                   "web_app": {"url": settings.mini_app_url}}})
+    # Text shown in an empty chat before /start, and on the bot's profile. Cosmetic: never block startup on it.
+    for method, payload in (("setMyDescription", {"description": BOT_DESCRIPTION}),
+                            ("setMyShortDescription", {"short_description": BOT_SHORT_DESCRIPTION})):
+        try:
+            await telegram.call(method, payload)
+        except TelegramError as error:
+            log.warning("%s failed: %s", method, error)
 
 
 async def run_polling(settings: BotSettings) -> None:

@@ -33,6 +33,22 @@ MENU = [
     [("🔔 Bildirishnomalar", "s:v"), ("⚙️ Sozlamalar", "prof")],
     [("❓ Yordam", "help")],
 ]
+# Persistent reply keyboard under the input field: one tap to every main section.
+REPLY_KEYBOARD = [
+    [("📰 Yangiliklar", "n:l:1"), ("🎁 Promokodlar", "p:l:active")],
+    [("🧑‍🎤 Personajlar", "c:l:1"), ("🗡 Arclar", "a:l:1")],
+    [("📘 Qo‘llanmalar", "g:l:1"), ("⭐ Sevimlilar", "fav")],
+    [("🔍 Qidiruv", "search"), ("🏠 Menyu", "menu")],
+]
+REPLY_ROUTES = {label: data for row in REPLY_KEYBOARD for label, data in row}
+SEARCH_HINT = "🔍 Qidirish uchun personaj, Arc, qo‘llanma yoki yangilik nomini yozing (masalan, <i>Adler</i>)."
+
+
+def reply_keyboard() -> dict[str, Any]:
+    return {"keyboard": [[{"text": label} for label, _ in row] for row in REPLY_KEYBOARD],
+            "resize_keyboard": True, "is_persistent": True, "input_field_placeholder": "Bo‘lim tanlang yoki nom yozing"}
+
+
 NEWS_FILTERS = [("Barchasi", ""), ("Yangilanish", "update"), ("Tadbir", "event"), ("Jamoa", "community")]
 GUIDE_FILTERS = [("Barchasi", ""), ("Boshlang‘ich", "beginner"), ("Shahar", "city"), ("Missiyalar", "mission")]
 PREF_LABELS = {"news": "Yangiliklar", "promocodes": "Yangi promokodlar", "updates": "O‘yin yangilanishlari",
@@ -209,6 +225,12 @@ class BotApp:
         if command:
             await self.tg.send_message(chat_id, "Bunday buyruq yo‘q. /help orqali ro‘yxatni ko‘ring.", reply_markup=kb([back()]))
             return
+        if text in REPLY_ROUTES:
+            self.states.pop(chat_id, None)
+            if REPLY_ROUTES[text] == "search":
+                await self.tg.send_message(chat_id, SEARCH_HINT, reply_markup=reply_keyboard())
+                return
+            return await self._route(REPLY_ROUTES[text], chat_id, None, user)
         state = self._state(chat_id)
         if state == "feedback":
             return await self._save_feedback(chat_id, user, text)
@@ -225,6 +247,8 @@ class BotApp:
         text = (intro + "<b>NTEUZB Assistant</b> — Neverness to Everness o‘yinchilari uchun o‘zbekcha yordamchi.\n\n"
                 "Bu yerda yangiliklar, tasdiqlangan promokodlar, personajlar, Arc katalogi, qo‘llanmalar va videolar bor. "
                 "Sevimlilaringizni saqlang va yangi promokodlar haqida birinchi bo‘lib xabar oling.")
+        await self.tg.send_message(chat_id, "⌨️ Pastdagi tugmalar orqali istalgan bo‘limga bir bosishda o‘ting.",
+                                   reply_markup=reply_keyboard())
         await self.tg.send_message(chat_id, text, reply_markup=self._menu_markup())
 
     def _menu_markup(self) -> dict[str, Any]:
