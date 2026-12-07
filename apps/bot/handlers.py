@@ -78,17 +78,34 @@ def start_route(payload: str) -> str | None:
     return None
 
 
-# Commands the bot answers in group chats (privacy mode: it only sees commands there).
+# Commands the bot answers in group chats (privacy mode: it only sees commands and replies to itself there).
 GROUP_COMMANDS = {"kodlar": "codes", "promokod": "codes", "promokodlar": "codes", "codes": "codes",
                   "yangilik": "news", "yangiliklar": "news", "news": "news",
                   "personaj": "character", "character": "character", "characters": "character",
+                  "arc": "arc", "arclar": "arc", "arcs": "arc",
+                  "qidir": "search", "qidiruv": "search", "search": "search",
+                  "qollanma": "guide", "qollanmalar": "guide", "guides": "guide",
+                  "versiya": "game", "banner": "game", "oyin": "game", "game": "game",
                   "yordam": "help", "help": "help", "start": "help"}
+GROUP_PROMPTS = {"character": "🔎 Personaj nomini shu xabarga javob qilib yozing (masalan: Adler).",
+                 "arc": "🔎 Arc nomini shu xabarga javob qilib yozing (masalan: Umbrella).",
+                 "search": "🔎 Nima qidiramiz? Shu xabarga javob qilib yozing."}
 GROUP_COMMAND_MENU = [("kodlar", "Faol promokodlar"), ("yangilik", "So‘nggi yangiliklar"),
-                      ("personaj", "Personaj: /personaj Adler"), ("yordam", "Bot haqida")]
+                      ("personaj", "Personaj: /personaj Adler"), ("arc", "Arc: /arc Umbrella"),
+                      ("qidir", "Hamma joydan qidirish"), ("qollanma", "Qo‘llanmalar"),
+                      ("versiya", "O‘yin versiyasi va bannerlar"), ("yordam", "Bot haqida")]
 GROUP_WELCOME = ("👋 Salom! Men <b>NTEUZB Assistant</b> — Neverness to Everness bo‘yicha o‘zbekcha yordamchi.\n\n"
-                 "Guruhda buyruqlar:\n/kodlar — faol promokodlar\n/yangilik — so‘nggi yangiliklar\n"
-                 "/personaj Adler — personaj haqida\n\nYangi promokod yoki yangilik chiqsa, shu yerga e’lon qilaman. "
-                 "Istalgan chatda <code>@{bot} nom</code> deb yozib, kartochka ulashish ham mumkin.")
+                 "<b>Guruhda buyruqlar:</b>\n"
+                 "/kodlar — faol promokodlar\n"
+                 "/personaj Adler — personaj, jihozlash tavsiyasi\n"
+                 "/arc Umbrella — Arc ko‘rsatkichlari, kimga mos\n"
+                 "/qidir nom — hamma bo‘limdan qidirish\n"
+                 "/qollanma — qo‘llanmalar\n"
+                 "/yangilik — so‘nggi yangiliklar\n"
+                 "/versiya — o‘yin versiyasi va bannerlar\n\n"
+                 "Nomni keyin yozmoqchi bo‘lsangiz, buyruqni o‘zini yuboring va mening xabarimga javob qilib yozing.\n"
+                 "Yangi promokod yoki yangilik chiqsa, shu yerga e’lon qilaman. "
+                 "Istalgan chatda <code>@{bot} nom</code> deb yozib kartochka ulashish ham mumkin.")
 
 ERROR_TEXT = "⚠️ Ma’lumotni hozir yuklab bo‘lmadi. Birozdan keyin qayta urinib ko‘ring."
 NOT_FOUND_TEXT = "Bu ma’lumot topilmadi yoki o‘chirilgan."
@@ -991,62 +1008,164 @@ class BotApp:
 
     async def _on_group_message(self, message: dict[str, Any]) -> None:
         text = (message.get("text") or "").strip()
-        if not text.startswith("/"):
-            return  # privacy mode: the bot only reacts to commands in groups
-        head, _, args = text.partition(" ")
-        command, _, target = head[1:].partition("@")
-        if target and target.lower() != self.bot_username.lower():
-            return  # a command for another bot
-        command = command.lower()
         chat = message["chat"]
-        if command not in GROUP_COMMANDS or not self.group_throttle.allow(chat["id"]):
-            return
+        kind, args = None, ""
+        reply_to = message.get("reply_to_message") or {}
+        if text and not text.startswith("/") and (reply_to.get("from") or {}).get("username", "").lower() == self.bot_username.lower():
+            # an answer to the bot's "write the name as a reply" prompt (Telegram delivers replies to the bot in groups)
+            prompt = (reply_to.get("text") or "").split("\n", 1)[0]
+            kind = next((k for k, p in GROUP_PROMPTS.items() if prompt == p.split("\n", 1)[0]), None)
+            args = text
+        elif text.startswith("/"):
+            head, _, args = text.partition(" ")
+            command, _, target = head[1:].partition("@")
+            if target and target.lower() != self.bot_username.lower():
+                return  # a command for another bot
+            kind = GROUP_COMMANDS.get(command.lower())
+        if kind is None or not self.group_throttle.allow(chat["id"]):
+            return  # privacy mode: plain chatter is never processed
         try:
             await self.api.report_group(chat, True)
         except BackendError:
             pass
-        bot_url = f"https://t.me/{self.bot_username}"
-        kind = GROUP_COMMANDS[command]
+        reply = {"message_id": message["message_id"], "allow_sending_without_reply": True}
+        query = args.strip()[:60]
+        if kind in GROUP_PROMPTS and len(query) < 2:
+            await self.tg.send_message(chat["id"], GROUP_PROMPTS[kind], reply_parameters=reply,
+                                       reply_markup={"force_reply": True, "selective": True,
+                                                     "input_field_placeholder": "Masalan: Adler"})
+            return
         try:
-            if kind == "codes":
-                items = (await self.api.promocodes("active"))["items"][:10]
-                lines = ["🎁 <b>Faol promokodlar</b>\n"]
-                for item in items:
-                    expiry = f" — {fmt_date(item['expiry'])} gacha" if item.get("expiry") else ""
-                    lines.append(f"<code>{E(item['code'])}</code>{expiry}")
-                lines.append("\nKodni bosib nusxalang. O‘yinda: <i>Sozlamalar → Promokod</i>." if items else
-                             "Hozircha faol promokod yo‘q. Yangisi chiqsa, shu yerga e’lon qilaman.")
-                markup = kb([[{"text": "🎁 Botda ochish", "url": bot_url + "?start=codes"}]])
-            elif kind == "news":
-                items = (await self.api.news(1))["items"][:3]
-                lines = ["📰 <b>So‘nggi yangiliklar</b>\n"]
-                for item in items:
-                    title = E(clip(item["title"], 120))
-                    link = item.get("url") or ""
-                    lines.append(f"• <a href=\"{E(link)}\">{title}</a>" if link.startswith("https://") else f"• {title}")
-                markup = kb([[{"text": "📰 Botda ko‘proq", "url": bot_url}]])
-            elif kind == "character":
-                query = args.strip()[:60]
-                if len(query) < 2:
-                    await self.tg.send_message(chat["id"], "Personaj nomini yozing, masalan: <code>/personaj Adler</code>",
-                                               reply_parameters={"message_id": message["message_id"], "allow_sending_without_reply": True})
-                    return
-                items = (await self.api.characters(1, query))["items"][:5]
-                if not items:
-                    lines = [f"«{E(query)}» topilmadi. Inglizcha nomini sinab ko‘ring."]
-                    markup = None
-                else:
-                    first = items[0]
-                    meta = " · ".join(x for x in (f"{first['rank']} daraja" if first.get("rank") else "", first.get("element") or "") if x)
-                    lines = [f"🧑‍🎤 <b>{E(first['name'])}</b>", E(meta)]
-                    if len(items) > 1:
-                        lines.append("\nBoshqalar: " + ", ".join(E(i["name"]) for i in items[1:]))
-                    markup = kb([[{"text": f"📱 {first['name']} profili", "url": f"{bot_url}?start=c_{first['id']}"}]])
-            else:
-                lines = [GROUP_WELCOME.format(bot=E(self.bot_username))]
-                markup = kb([[{"text": "📱 Botni ochish", "url": bot_url}]])
-        except BackendError:
-            lines, markup = [ERROR_TEXT], None
-        await self.tg.send_message(chat["id"], "\n".join(line for line in lines if line is not None),
-                                   reply_markup=markup, reply_parameters={"message_id": message["message_id"], "allow_sending_without_reply": True},
-                                   link_preview_options={"is_disabled": True})
+            text_out, markup, image = await GROUP_BUILDERS[kind](self, query)
+        except BackendError as error:
+            text_out, markup, image = (NOT_FOUND_TEXT if error.status == 404 else ERROR_TEXT), None, None
+        preview = {"url": image, "prefer_large_media": True, "show_above_text": True} \
+            if image and image.startswith("https://") else {"is_disabled": True}
+        await self.tg.send_message(chat["id"], clip(text_out, 4096), reply_markup=markup, reply_parameters=reply,
+                                   link_preview_options=preview)
+
+    # Each builder returns (html text, reply markup or None, image url for the preview or None).
+    def _deep(self, payload: str) -> str:
+        return f"https://t.me/{self.bot_username}?start={payload}" if PAYLOAD_RE.match(payload) else \
+            f"https://t.me/{self.bot_username}"
+
+    def _link(self, payload: str, label: str) -> str:
+        return f"<a href=\"{E(self._deep(payload))}\">{E(label)}</a>"
+
+    async def _g_codes(self, _: str) -> tuple[str, Any, None]:
+        items = (await self.api.promocodes("active"))["items"][:10]
+        lines = ["🎁 <b>Faol promokodlar</b>\n"]
+        for item in items:
+            expiry = f" — {fmt_date(item['expiry'])} gacha" if item.get("expiry") else ""
+            lines.append(f"<code>{E(item['code'])}</code>{expiry}")
+        lines.append("\nKodni bosib nusxalang. O‘yinda: <i>Sozlamalar → Promokod</i>." if items else
+                     "Hozircha faol promokod yo‘q. Yangisi chiqsa, shu yerga e’lon qilaman.")
+        return "\n".join(lines), kb([[{"text": "🎁 Botda ochish", "url": self._deep("codes")}]]), None
+
+    async def _g_news(self, _: str) -> tuple[str, Any, Any]:
+        items = (await self.api.news(1))["items"][:4]
+        lines = ["📰 <b>So‘nggi yangiliklar</b>\n"]
+        for item in items:
+            title = E(clip(item["title"], 120))
+            link = item.get("url") or ""
+            lines.append((f"• <a href=\"{E(link)}\">{title}</a>" if link.startswith("https://") else f"• {title}")
+                         + f" <i>({fmt_date(item['date'])})</i>")
+        return "\n".join(lines), kb([[{"text": "📰 Botda ko‘proq", "url": f"https://t.me/{self.bot_username}"}]]), None
+
+    async def _g_character(self, query: str) -> tuple[str, Any, Any]:
+        items = (await self.api.characters(1, query))["items"]
+        if not items:
+            return (f"«{E(query)}» nomli personaj topilmadi.\nArc bo‘lsa: <code>/arc {E(query)}</code> · "
+                    f"hamma joydan: <code>/qidir {E(query)}</code>"), None, None
+        best = next((i for i in items if i["name"].lower() == query.lower()), items[0])
+        item = await self.api.character(best["id"])
+        profile = item.get("profile") or {}
+        lines = [f"🧑‍🎤 <b>{E(item['name'])}</b>" + (f" — {E(profile['subtitle'])}" if profile.get("subtitle") else "")]
+        facts = [("Daraja", item.get("rank")), ("Element", item.get("element")), ("Roli", profile.get("role")),
+                 ("Zarar turi", profile.get("damage_type"))]
+        lines += [f"<b>{label}:</b> {E(value)}" for label, value in facts if value]
+        build = profile.get("build") or []
+        if build:
+            lines.append("\n⚙️ <b>Jihozlash tavsiyasi</b>")
+            lines += [f"• {E(pair['label'])}: {E(pair['value'])}" for pair in build[:5]]
+        others = [i["name"] for i in items if i["id"] != best["id"]][:5]
+        if others:
+            lines.append("\nO‘xshash: " + ", ".join(E(name) for name in others))
+        rows = [[{"text": f"📱 {item['name']} — to‘liq profil", "url": self._deep("c_" + item["id"])}]]
+        arcs = [{"text": "🗡 " + arc["name"], "url": self._deep("a_" + arc["id"])} for arc in item.get("related_arcs", [])[:2]]
+        if arcs:
+            rows.append(arcs)
+        return "\n".join(lines), kb(rows), item.get("image")
+
+    async def _g_arc(self, query: str) -> tuple[str, Any, Any]:
+        items = (await self.api.arcs(1, query))["items"]
+        if not items:
+            return (f"«{E(query)}» nomli Arc topilmadi.\nPersonaj bo‘lsa: <code>/personaj {E(query)}</code> · "
+                    f"hamma joydan: <code>/qidir {E(query)}</code>"), None, None
+        best = next((i for i in items if i["name"].lower() == query.lower()), items[0])
+        item = await self.api.arc(best["id"])
+        lines = [f"🗡 <b>{E(item['name'])}</b>"]
+        meta = " · ".join(E(v) for v in ((item.get("rank") or "") and item["rank"] + " daraja", item.get("arc_type")) if v)
+        if meta:
+            lines.append(meta)
+        stats = item.get("stats") or []
+        if stats:
+            lines.append("\n📊 <b>Ko‘rsatkichlar</b>")
+            lines += [f"• {E(pair['label'])}: {E(pair['value'])}" for pair in stats[:4]]
+        effects = item.get("effects") or []
+        if effects:
+            lines.append("\n✨ <b>Effekt</b>")
+            lines += [E(clip(effect, 300)) for effect in effects[:2]]
+        users = item.get("recommended_for") or []
+        if users:
+            lines.append("\n🧑‍🎤 <b>Kimga mos:</b> " + ", ".join(E(c["name"]) for c in users[:6]))
+        others = [i["name"] for i in items if i["id"] != best["id"]][:5]
+        if others:
+            lines.append("\nO‘xshash: " + ", ".join(E(name) for name in others))
+        rows = [[{"text": f"📱 {item['name']} — batafsil", "url": self._deep("a_" + item["id"])}]]
+        chars = [{"text": "🧑‍🎤 " + c["name"], "url": self._deep("c_" + c["id"])} for c in users[:2]]
+        if chars:
+            rows.append(chars)
+        return "\n".join(lines), kb(rows), item.get("image")
+
+    async def _g_search(self, query: str) -> tuple[str, Any, None]:
+        found = (await self.api.search(query, 4))["results"]
+        lines = [f"🔍 <b>«{E(query)}» bo‘yicha</b>"]
+        sections = [("🎁 Promokodlar", [f"<code>{E(p['code'])}</code>" for p in found.get("promocodes", [])]),
+                    ("🧑‍🎤 Personajlar", [self._link("c_" + c["id"], c["name"]) for c in found.get("characters", [])]),
+                    ("🗡 Arclar", [self._link("a_" + a["id"], a["name"]) for a in found.get("arcs", [])]),
+                    ("📘 Qo‘llanmalar", [self._link("g_" + g["id"], clip(g["title"], 60)) for g in found.get("guides", [])]),
+                    ("📰 Yangiliklar", [self._link("n_" + n["id"], clip(n["title"], 60)) for n in found.get("news", [])])]
+        for title, entries in sections:
+            if entries:
+                lines.append(f"\n<b>{title}</b>\n" + "\n".join("• " + entry for entry in entries))
+        if len(lines) == 1:
+            lines.append("\nHech narsa topilmadi. Nomning inglizcha yozilishini sinab ko‘ring.")
+        return "\n".join(lines), None, None
+
+    async def _g_guides(self, query: str) -> tuple[str, Any, None]:
+        items = (await self.api.guides(1, None, query or None))["items"][:6]
+        lines = ["📘 <b>Qo‘llanmalar</b>" + (f" — «{E(query)}»" if query else "") + "\n"]
+        lines += [f"• {self._link('g_' + g['id'], clip(g['title'], 80))}" for g in items]
+        if not items:
+            lines.append("Hech narsa topilmadi.")
+        return "\n".join(lines), kb([[{"text": "📘 Barcha qo‘llanmalar", "url": f"https://t.me/{self.bot_username}"}]]), None
+
+    async def _g_game(self, _: str) -> tuple[str, Any, Any]:
+        data = await self.api.game()
+        lines = ["🎮 <b>Neverness to Everness</b>", f"Joriy versiya: <b>{E(data['version'] or 'noma’lum')}</b>"]
+        banners = data.get("active_banners") or []
+        if banners:
+            lines.append("\n<b>Faol bannerlar</b> (Toshkent vaqti):")
+            lines += [f"• <b>{E(b['title'])}</b> — {fmt_date(b['end'])} gacha" for b in banners[:6]]
+        image = next((b.get("image") for b in banners if b.get("image")), None)
+        return "\n".join(lines), None, image
+
+    async def _g_help(self, _: str) -> tuple[str, Any, None]:
+        return GROUP_WELCOME.format(bot=E(self.bot_username)), \
+            kb([[{"text": "📱 Botni ochish", "url": f"https://t.me/{self.bot_username}"}]]), None
+
+
+GROUP_BUILDERS = {"codes": BotApp._g_codes, "news": BotApp._g_news, "character": BotApp._g_character, "arc": BotApp._g_arc,
+                  "search": BotApp._g_search, "guide": BotApp._g_guides, "game": BotApp._g_game, "help": BotApp._g_help}
+
