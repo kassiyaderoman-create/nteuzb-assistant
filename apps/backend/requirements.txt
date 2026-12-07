@@ -6,6 +6,8 @@ PyJWT==2.15.0
 anyio==4.15.1
 beautifulsoup4==4.15.0
 python-multipart==0.0.32
+# Share-card images for Telegram (apps/backend/app/api/media.py)
+Pillow==13.0.0
 # PostgreSQL driver (production). Not installed in the build sandbox, so the
 # PostgreSQL code path is unverified there; run the test suite against a real
 # PostgreSQL before go-live (docs/TESTING.md).
