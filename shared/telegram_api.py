@@ -80,6 +80,9 @@ class TelegramApi:
                                                    "parse_mode": "HTML", "link_preview_options": {"is_disabled": True},
                                                    **extra})
 
+    async def answer_inline_query(self, inline_query_id: str, results: list[dict[str, Any]], **extra: Any) -> Any:
+        return await self.call("answerInlineQuery", {"inline_query_id": inline_query_id, "results": results, **extra})
+
     async def answer_callback_query(self, callback_query_id: str, text: str | None = None, show_alert: bool = False) -> Any:
         return await self.call("answerCallbackQuery", {"callback_query_id": callback_query_id, "text": text,
                                                        "show_alert": show_alert})
