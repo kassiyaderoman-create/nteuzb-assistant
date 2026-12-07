@@ -188,15 +188,51 @@ async def test_blocked_users_and_backend_outage(bot, telegram, app) -> None:  # 
     assert "yuklab bo‘lmadi" in telegram.last("sendMessage")["text"]
 
 
-async def test_throttle_and_group_chats_ignored(bot, telegram) -> None:  # noqa: ANN001
-    group = message("/start")
-    group["message"]["chat"]["type"] = "group"
+def group_message(text: str, chat_id: int = -100777, user_id: int = 9001) -> dict:
+    update = message(text, user_id=user_id)
+    update["message"]["chat"] = {"id": chat_id, "type": "supergroup", "title": "NTE fanlar"}
+    return update
+
+
+async def test_throttle_and_plain_group_messages_ignored(bot, telegram) -> None:  # noqa: ANN001
     before = len(telegram.calls)
-    await bot.handle_update(group)
-    assert len(telegram.calls) == before
+    await bot.handle_update(group_message("salom hammaga"))
+    await bot.handle_update(group_message("/kodlar@SomeOtherBot"))
+    assert len(telegram.calls) == before, "plain text and other bots' commands are ignored in groups"
     for _ in range(25):
         await bot.handle_update(callback("noop", user_id=9500))
     assert telegram.last("answerCallbackQuery")["text"] == "Biroz sekinroq 🙂"
+
+
+async def test_group_commands_answer_and_register_the_group(bot, telegram, app) -> None:  # noqa: ANN001
+    await bot.handle_update(group_message("/kodlar@NTEUZB_assistant_bot"))
+    reply = telegram.last("sendMessage")
+    assert reply["chat_id"] == -100777 and "promokod" in reply["text"].lower()
+    assert reply["reply_parameters"]["message_id"]
+    assert reply["reply_markup"]["inline_keyboard"][0][0]["url"].endswith("?start=codes")
+    await bot.handle_update(group_message("/personaj adl"))
+    reply = telegram.last("sendMessage")
+    assert "<b>Adler</b>" in reply["text"] and reply["reply_markup"]["inline_keyboard"][0][0]["url"].endswith("start=c_adler")
+    await bot.handle_update(group_message("/personaj"))
+    assert "/personaj Adler" in telegram.last("sendMessage")["text"]
+    await bot.handle_update(group_message("/yangilik"))
+    assert "yangiliklar" in telegram.last("sendMessage")["text"].lower()
+    group = await app.state.nteuzb.db.run(lambda c: c.one("SELECT * FROM group_chats WHERE chat_id = -100777"))
+    assert group and group["is_active"] == 1 and group["title"] == "NTE fanlar"
+
+
+async def test_bot_added_and_removed_from_group(bot, telegram, app) -> None:  # noqa: ANN001
+    def member_update(old: str, new: str) -> dict:
+        return {"update_id": 991, "my_chat_member": {
+            "chat": {"id": -100888, "type": "group", "title": "Klan"}, "from": {"id": 9001, "first_name": "D"},
+            "old_chat_member": {"status": old}, "new_chat_member": {"status": new}}}
+    await bot.handle_update(member_update("left", "member"))
+    welcome = telegram.last("sendMessage")
+    assert welcome["chat_id"] == -100888 and "/kodlar" in welcome["text"]
+    db = app.state.nteuzb.db
+    assert (await db.run(lambda c: c.one("SELECT * FROM group_chats WHERE chat_id = -100888")))["added_by"] == 9001
+    await bot.handle_update(member_update("member", "kicked"))
+    assert (await db.run(lambda c: c.scalar("SELECT is_active FROM group_chats WHERE chat_id = -100888"))) == 0
 
 
 async def test_dispatcher_dedup_and_webhook_secret(bot, telegram) -> None:  # noqa: ANN001
@@ -283,7 +319,7 @@ async def test_text_search_uses_every_section(bot, telegram) -> None:  # noqa: A
     assert "a:i:arc_fork_yuren" in data
 
 
-async def test_admin_command_links_deletes_password_and_gives_one_time_link(bot, telegram) -> None:  # noqa: ANN001
+async def test_admin_menu_links_and_shows_actions(bot, telegram) -> None:  # noqa: ANN001
     from apps.backend.tests.conftest import ADMIN_PASSWORD
     await bot.handle_update(message("/admin"))
     assert "/admin parol" in telegram.last("sendMessage")["text"]
@@ -291,17 +327,59 @@ async def test_admin_command_links_deletes_password_and_gives_one_time_link(bot,
     assert telegram.last("deleteMessage"), "a message with a password is deleted"
     assert "noto‘g‘ri" in telegram.last("sendMessage")["text"]
     await bot.handle_update(message(f"/admin {ADMIN_PASSWORD}"))
-    sent = telegram.last("sendMessage")
-    assert ADMIN_PASSWORD not in sent["text"]
-    rows = sent["reply_markup"]["inline_keyboard"]
-    assert rows[0][0]["web_app"]["url"].endswith("/admin-panel/"), "opens inside Telegram"
-    assert "/api/v1/admin/telegram-login?t=" in rows[1][0]["url"] and "SuperAdmin" in sent["text"]
+    menu = telegram.last("sendMessage")
+    assert ADMIN_PASSWORD not in menu["text"] and "Admin menyu" in menu["text"] and "SuperAdmin" in menu["text"]
+    buttons = [b for row in menu["reply_markup"]["inline_keyboard"] for b in row]
+    data = {b.get("callback_data") for b in buttons}
+    assert {"adm:promo", "adm:bc", "adm:menu", "adm:unlink"} <= data
+    assert any(b.get("web_app", {}).get("url", "").endswith("/admin-panel/") for b in buttons)
+    assert any("telegram-login?t=" in b.get("url", "") for b in buttons)
     deletes = sum(1 for name, _ in telegram.calls if name == "deleteMessage")
     await bot.handle_update(message("/admin"))
-    assert "telegram-login?t=" in telegram.last("sendMessage")["reply_markup"]["inline_keyboard"][1][0]["url"]
+    assert "Admin menyu" in telegram.last("sendMessage")["text"]
     assert sum(1 for name, _ in telegram.calls if name == "deleteMessage") == deletes, "bare /admin is not deleted"
-    await bot.handle_update(message("/admin uzish"))
-    assert "uzildi" in telegram.last("sendMessage")["text"]
+    await bot.handle_update(callback("adm:unlink"))
     await bot.handle_update(message("/admin"))
     assert "/admin parol" in telegram.last("sendMessage")["text"]
     assert "admin" not in {name for name, _ in COMMANDS}, "/admin is not advertised in the command menu"
+
+
+async def test_admin_adds_promo_code_step_by_step(bot, telegram, app) -> None:  # noqa: ANN001
+    import uuid
+    from apps.backend.tests.conftest import ADMIN_PASSWORD
+    await bot.handle_update(message(f"/admin {ADMIN_PASSWORD}"))
+    await bot.handle_update(callback("adm:promo"))
+    await bot.handle_update(message("bad code!"))
+    assert "lotin harf" in telegram.last("sendMessage")["text"]
+    code = "BOT" + uuid.uuid4().hex[:6].upper()
+    await bot.handle_update(message(code))
+    assert "Manba havolasini" in telegram.last("sendMessage")["text"]
+    await bot.handle_update(message("t.me/nteuzb"))
+    assert "https://" in telegram.last("sendMessage")["text"]
+    await bot.handle_update(message("https://t.me/nteuzb/42"))
+    await bot.handle_update(callback("adm:skip"))
+    confirm = telegram.last("sendMessage")
+    assert code in confirm["text"] and "adm:ok:promo" in {b.get("callback_data") for b in telegram.buttons(confirm)}
+    await bot.handle_update(callback("adm:ok:promo"))
+    assert "qo‘shildi" in telegram.last_screen()["text"]
+    await bot.handle_update(callback("adm:ok:promo"))
+    assert telegram.last("answerCallbackQuery")["text"] == "Bu tugma eskirgan. /admin ni yozing.", "no double submit"
+    codes = {item["code"] for item in (await bot.api.promocodes("active"))["items"]}
+    assert code in codes
+
+
+async def test_admin_broadcast_preview_then_send(bot, telegram, app) -> None:  # noqa: ANN001
+    from apps.backend.tests.conftest import ADMIN_PASSWORD
+    await bot.handle_update(message(f"/admin {ADMIN_PASSWORD}"))
+    await bot.handle_update(callback("adm:bc"))
+    await bot.handle_update(message("Turnir!\nShanba kuni soat 18:00"))
+    preview = telegram.last("sendMessage")
+    assert "<b>Turnir!</b>" in preview["text"] and "kishiga yuboriladi" in preview["text"]
+    await bot.handle_update(callback("adm:ok:bc"))
+    assert "navbatga qo‘yildi" in telegram.last_screen()["text"]
+    row = await app.state.nteuzb.db.run(lambda c: c.one("SELECT * FROM broadcasts ORDER BY id DESC LIMIT 1"))
+    assert row["title"] == "Turnir!" and row["status"] == "scheduled"
+    await bot.handle_update(callback("adm:bc"))
+    await bot.handle_update(message("/cancel"))
+    await bot.handle_update(message("Adler"))
+    assert "kishiga" not in telegram.last("sendMessage")["text"], "after /cancel text is a normal search again"
