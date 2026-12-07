@@ -18,6 +18,7 @@ REQUEST_MODELS: dict[tuple[str, str], type[BaseModel]] = {
     ("POST", "/api/v1/feedback"): users.FeedbackCreate,
     ("POST", "/internal/v1/users/upsert"): users.BotUser,
     ("POST", "/internal/v1/admin/telegram-login"): admin_telegram.TelegramAdminRequest,
+    ("POST", "/api/v1/admin/telegram-webapp"): admin_telegram.TelegramWebAppLogin,
     ("POST", "/api/v1/admin/login"): admin.Login,
     ("POST", "/api/v1/admin/content/{kind}"): admin.ContentFields,
     ("PUT", "/api/v1/admin/content/{kind}/{id}"): admin.ContentFields,
@@ -42,7 +43,7 @@ def build(routes: list[Route]) -> dict[str, Any]:
                                          "responses": {"200": {"description": "OK"}, "4XX": {"$ref": "#/components/responses/Error"}}}
             if path.startswith("/api/v1/users") or path == "/api/v1/feedback":
                 operation["security"] = [{"bearer": []}]
-            elif path.startswith("/api/v1/admin") and not path.endswith(("/login", "/telegram-login")):
+            elif path.startswith("/api/v1/admin") and not path.endswith(("/login", "/telegram-login", "/telegram-webapp")):
                 operation["security"] = [{"adminCookie": [], "csrf": []}]
             elif path.startswith("/internal"):
                 operation["security"] = [{"botSecret": []}]

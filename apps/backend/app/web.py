@@ -209,7 +209,7 @@ def token_hash(token: str) -> str:
 # --- middleware ------------------------------------------------------------
 
 API_CSP = "default-src 'none'; frame-ancestors 'none'"
-ADMIN_CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https: data:; "
+ADMIN_CSP = ("default-src 'self'; script-src 'self' https://telegram.org; style-src 'self'; img-src 'self' https: data:; "
              "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'")
 
 
