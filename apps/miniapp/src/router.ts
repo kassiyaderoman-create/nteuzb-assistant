@@ -10,8 +10,12 @@ const patterns: [string, RegExp][] = [
   ["notifications", /^\/notifications$/], ["profile", /^\/profile$/], ["settings", /^\/settings$/],
 ];
 
+// Telegram opens a Mini App with its launch parameters in the hash (#tgWebAppData=...&tgWebAppVersion=...).
+// That is not a route: treat it as the home page.
+export const isTelegramLaunchHash = (hash: string): boolean => /(^#?|&)tgWebApp[A-Za-z]*=/.test(hash);
+
 export function parse(hash: string): Route {
-  const value = hash.replace(/^#/, "") || "/";
+  const value = (isTelegramLaunchHash(hash) ? "" : hash.replace(/^#/, "")) || "/";
   const [rawPath, rawQuery = ""] = value.split("?");
   const path = rawPath.startsWith("/") ? rawPath : "/" + rawPath;
   for (const [name, pattern] of patterns) {

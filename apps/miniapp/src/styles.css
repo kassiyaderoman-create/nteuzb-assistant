@@ -172,6 +172,8 @@ a.row-card:active, .row-link:active { border-color: var(--blue); }
 .tile { position: relative; display: grid; gap: 4px; padding-bottom: 8px; border-radius: 14px; overflow: hidden; background: var(--surface); border: 1px solid var(--line); }
 .tile-img { width: 100%; aspect-ratio: 3 / 4; object-fit: cover; object-position: top; }
 .tile .rank { position: absolute; top: 6px; left: 6px; }
+/* Wide splash art: the character stands right of centre, so portrait frames show that part, not the middle. */
+.tile-img.wide, .profile-img.wide, .portrait-img.wide { object-position: 88% top; background: #0b0b10; }
 .tile-name { padding: 0 8px; font-weight: 700; font-size: .86rem; line-height: 1.2; }
 .tile-sub { padding: 0 8px; font-size: .72rem; color: var(--muted); }
 .img-fallback { display: grid; place-items: center; background: linear-gradient(135deg, #17223b, #1e1b4b); color: #ffffff55; font-weight: 800; letter-spacing: .1em; }
