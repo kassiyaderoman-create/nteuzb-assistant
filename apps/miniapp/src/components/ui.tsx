@@ -107,7 +107,9 @@ export function Chips({options, value, onChange, label}: {
   );
 }
 
-export function SearchBox({value, onChange, placeholder}: { value: string; onChange: (value: string) => void; placeholder: string }) {
+export function SearchBox({value, onChange, placeholder, autoFocus = false}: {
+  value: string; onChange: (value: string) => void; placeholder: string; autoFocus?: boolean;
+}) {
   const [text, setText] = useState(value);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => setText(value), [value]);
@@ -115,7 +117,7 @@ export function SearchBox({value, onChange, placeholder}: { value: string; onCha
     <label className="search">
       <span className="sr-only">{placeholder}</span>
       <span aria-hidden="true" className="search-icon">⌕</span>
-      <input type="search" value={text} placeholder={placeholder} maxLength={80} enterKeyHint="search"
+      <input type="search" value={text} placeholder={placeholder} maxLength={80} enterKeyHint="search" autoFocus={autoFocus}
         onChange={(event: ChangeEvent<HTMLInputElement>) => {
           const next = event.target.value;
           setText(next);
