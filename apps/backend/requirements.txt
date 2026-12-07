@@ -1,0 +1,13 @@
+# Versions this code was tested with (see docs/TESTING.md).
+starlette==1.7.0
+uvicorn[standard]==0.54.0
+pydantic==2.13.5
+PyJWT==2.15.0
+anyio==4.15.1
+beautifulsoup4==4.15.0
+python-multipart==0.0.32
+# PostgreSQL driver (production). Not installed in the build sandbox, so the
+# PostgreSQL code path is unverified there; run the test suite against a real
+# PostgreSQL before go-live (docs/TESTING.md).
+psycopg[binary]==3.2.10
+psycopg-pool==3.2.6
