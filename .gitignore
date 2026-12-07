@@ -1,0 +1,13 @@
+# secrets and local state - never commit
+.env
+.env.*
+!.env.example
+data/
+*.sqlite3
+# build output and caches
+node_modules
+apps/miniapp/dist/
+.test-build/
+__pycache__/
+*.pyc
+.pytest_cache/
