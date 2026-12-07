@@ -9,6 +9,11 @@ const state = {session: null, view: "dashboard"};
 const app = document.getElementById("app");
 
 // ---------- helpers ----------
+// replaceChildren() turns null into the text "null"; skip empty slots like h() does.
+function put(node, ...children) {
+  node.replaceChildren(...children.flat().filter(child => child !== null && child !== undefined && child !== false));
+}
+
 function h(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
   for (const [key, value] of Object.entries(attrs)) {
@@ -55,7 +60,7 @@ async function api(path, {method = "GET", body, raw = false} = {}) {
 }
 
 function notice(container, kind, text) {
-  container.replaceChildren(h("div", {class: "notice " + kind, role: kind === "error" ? "alert" : "status"}, text));
+  put(container, h("div", {class: "notice " + kind, role: kind === "error" ? "alert" : "status"}, text));
 }
 
 function confirmAction(title, text, okLabel = "Ha, davom etish") {
@@ -156,7 +161,7 @@ async function dashboardView(root) {
     ["Bot foydalanuvchisi", u.bot], ["Mini App foydalanuvchisi", u.miniapp], ["Cheklangan", u.blocked],
     ["Botni bloklagan", u.bot_blocked], ["Yangi fikrlar", data.feedback_new]];
   const n = data.notifications_7d;
-  root.replaceChildren(
+  put(root, 
     h("h1", {}, "Boshqaruv paneli"),
     h("div", {class: "grid"}, stats.map(([label, value]) => h("div", {class: "card stat"}, h("b", {}, value), h("span", {}, label)))),
     h("div", {class: "grid section"},
@@ -215,7 +220,7 @@ async function analyticsView(root, days = "30") {
     const link = h("a", {href: URL.createObjectURL(await response.blob()), download: `nteuzb-analytics-${days}d.csv`});
     link.click();
   })}, "CSV yuklab olish");
-  root.replaceChildren(
+  put(root, 
     h("h1", {}, "Analitika"), h("div", {class: "row"}, tabs, can("users.export") ? download : null),
     h("div", {class: "grid"}, [["DAU", data.dau], ["WAU", data.wau], ["MAU", data.mau]].map(([label, value]) =>
       h("div", {class: "card stat"}, h("b", {}, value), h("span", {}, label)))),
@@ -253,7 +258,7 @@ async function usersView(root, page = 1, query = "", status = "") {
     const response = await api("/users.csv?" + new URLSearchParams({...(query ? {q: query} : {}), ...(status ? {status} : {})}), {raw: true});
     h("a", {href: URL.createObjectURL(await response.blob()), download: "nteuzb-users.csv"}).click();
   })}, "CSV eksport") : null;
-  root.replaceChildren(h("h1", {}, "Foydalanuvchilar"), message,
+  put(root, h("h1", {}, "Foydalanuvchilar"), message,
     h("form", {class: "row", onsubmit: (event) => { event.preventDefault(); usersView(root, 1, search.value.trim(), filter.value); }},
       search, filter, h("button", {class: "primary"}, "Qidirish"), exportButton),
     h("div", {class: "card section"}, table([
@@ -269,7 +274,7 @@ async function userDetail(root, id) {
   const user = await api("/users/" + id);
   const prefs = Object.entries(user.preferences).filter(([key]) => key !== "updated_at")
     .map(([key, value]) => pill(`${key}: ${value ? "yoqilgan" : "o‘chiq"}`, value ? "ok" : ""));
-  root.replaceChildren(
+  put(root, 
     h("button", {onclick: () => usersView(root)}, "← Ro‘yxatga qaytish"),
     h("h1", {class: "section"}, [user.first_name, user.last_name].filter(Boolean).join(" ") || "Foydalanuvchi #" + user.id),
     h("div", {class: "card stack"},
@@ -305,7 +310,7 @@ async function contentView(root, kind = "promos", flash = "") {
   if (flash) notice(message, "success", flash);
   const tabs = h("div", {class: "tabs"}, meta.kinds.map(item =>
     h("button", {"aria-pressed": String(item.id === kind), onclick: () => contentView(root, item.id)}, item.label)));
-  root.replaceChildren(h("h1", {}, "Kontent boshqaruvi"),
+  put(root, h("h1", {}, "Kontent boshqaruvi"),
     h("p", {class: "muted"}, "O‘zgarishlar to‘g‘ridan-to‘g‘ri saytning Netlify Blobs xotirasiga yoziladi va sayt, bot hamda Mini App’da darhol ko‘rinadi."),
     meta.writes_enabled ? null : h("div", {class: "notice error"}, "CONTENT_API_SECRET sozlanmagan — kontentni yozib bo‘lmaydi."),
     tabs, message);
@@ -408,10 +413,10 @@ async function broadcastsView(root) {
         });
       }}, "Bekor qilish"));
     }
-    root.querySelector("#broadcast-detail").replaceChildren(area);
+    put(root.querySelector("#broadcast-detail"), area);
   };
 
-  root.replaceChildren(h("h1", {}, "Xabar tarqatish"), message,
+  put(root, h("h1", {}, "Xabar tarqatish"), message,
     h("p", {class: "muted"}, "Xabarlar sekundiga 20 tadan oshmagan tezlikda yuboriladi (Telegram chegarasi ~30/s). Bir xabar bir foydalanuvchiga faqat bir marta boradi."),
     h("form", {class: "card stack", onsubmit: async (event) => {
       event.preventDefault();
@@ -456,7 +461,7 @@ async function feedbackView(root, status = "new", page = 1) {
       }}, h("p", {}, row.message), row.reply ? h("p", {class: "muted"}, "Javob: " + row.reply) : null,
         h("label", {}, "Holat", select), h("label", {}, "Javob", reply), h("label", {}, "Izoh", note), h("div", {}, save)));
   };
-  root.replaceChildren(h("h1", {}, "Fikr-mulohazalar"), tabs, message,
+  put(root, h("h1", {}, "Fikr-mulohazalar"), tabs, message,
     h("div", {class: "stack"}, data.items.length ? data.items.map(item) : h("p", {class: "muted"}, "Xabar yo‘q.")),
     pager(data, (next) => feedbackView(root, status, next)));
 }
@@ -465,7 +470,7 @@ async function syncView(root) {
   const data = await api("/sync-jobs");
   const message = h("div");
   const siteJobs = new Map((data.site_status?.jobs || []).map(job => [job.job, job]));
-  root.replaceChildren(h("h1", {}, "Sinxronizatsiya markazi"), message,
+  put(root, h("h1", {}, "Sinxronizatsiya markazi"), message,
     data.site_error ? h("div", {class: "notice error"}, data.site_error) : null,
     h("div", {class: "card"}, table([
       ["Vazifa", job => job.label], ["Qayerda", job => job.where === "website" ? "Netlify sayt" : "Backend"],
@@ -489,7 +494,7 @@ async function syncView(root) {
 
 async function auditView(root, page = 1) {
   const data = await api("/audit-logs?page=" + page);
-  root.replaceChildren(h("h1", {}, "Audit jurnali"), h("div", {class: "card"}, table([
+  put(root, h("h1", {}, "Audit jurnali"), h("div", {class: "card"}, table([
     ["Vaqt", r => fmtDate(r.created_at)], ["Kim", r => `${r.actor} (${r.role})`], ["Amal", r => r.action],
     ["Obyekt", r => [r.target_type, r.target_id].filter(Boolean).join(" #")], ["Tafsilot", r => r.details || ""], ["IP", r => r.ip || ""],
   ], data.items), pager(data, (next) => auditView(root, next))));
@@ -502,7 +507,7 @@ async function adminsView(root) {
   const password = h("input", {type: "password", required: true, minlength: 12, autocomplete: "new-password"});
   const role = h("select", {}, h("option", {value: "moderator"}, "Moderator"), h("option", {value: "admin"}, "Admin"));
   const create = h("button", {class: "primary"}, "Hisob yaratish");
-  root.replaceChildren(h("h1", {}, "Admin hisoblari"), message,
+  put(root, h("h1", {}, "Admin hisoblari"), message,
     h("p", {class: "muted"}, "Umumiy sayt paroli bilan kirgan foydalanuvchi SuperAdmin hisoblanadi. Bu yerda cheklangan hisoblar yaratiladi."),
     h("form", {class: "card stack", onsubmit: async (event) => {
       event.preventDefault();
@@ -530,9 +535,9 @@ const RENDERERS = {dashboard: dashboardView, analytics: analyticsView, users: us
   broadcasts: broadcastsView, feedback: feedbackView, sync: syncView, audit: auditView, admins: adminsView};
 
 async function render() {
-  if (!state.session) { app.replaceChildren(loginView()); return; }
+  if (!state.session) { put(app, loginView()); return; }
   const root = h("div", {}, h("p", {class: "muted"}, "Yuklanmoqda…"));
-  app.replaceChildren(layout(root));
+  put(app, layout(root));
   try { await RENDERERS[state.view](root); }
   catch (error) { if (state.session) notice(root, "error", error.message); }
 }
