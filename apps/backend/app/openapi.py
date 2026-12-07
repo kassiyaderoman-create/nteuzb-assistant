@@ -7,7 +7,7 @@ from typing import Any
 from pydantic import BaseModel
 from starlette.routing import Route
 
-from .api import admin, admin_telegram, users
+from .api import admin, admin_telegram, bot_internal, users
 
 REQUEST_MODELS: dict[tuple[str, str], type[BaseModel]] = {
     ("POST", "/api/v1/auth/telegram"): users.TelegramLogin,
@@ -19,6 +19,8 @@ REQUEST_MODELS: dict[tuple[str, str], type[BaseModel]] = {
     ("POST", "/internal/v1/users/upsert"): users.BotUser,
     ("POST", "/internal/v1/admin/telegram-login"): admin_telegram.TelegramAdminRequest,
     ("POST", "/api/v1/admin/telegram-webapp"): admin_telegram.TelegramWebAppLogin,
+    ("POST", "/internal/v1/groups"): bot_internal.GroupReport,
+    ("POST", "/internal/v1/admin/bot-action"): bot_internal.BotAdminAction,
     ("POST", "/api/v1/admin/login"): admin.Login,
     ("POST", "/api/v1/admin/content/{kind}"): admin.ContentFields,
     ("PUT", "/api/v1/admin/content/{kind}/{id}"): admin.ContentFields,
