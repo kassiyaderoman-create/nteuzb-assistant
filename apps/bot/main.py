@@ -21,10 +21,10 @@ from starlette.routing import Route
 from shared.telegram_api import TelegramApi, TelegramError
 from .backend import Backend
 from .config import BotSettings, load_bot_settings
-from .handlers import COMMANDS, BotApp
+from .handlers import COMMANDS, GROUP_COMMAND_MENU, BotApp
 
 log = logging.getLogger("nteuzb.bot")
-ALLOWED_UPDATES = ["message", "callback_query", "inline_query"]
+ALLOWED_UPDATES = ["message", "callback_query", "inline_query", "my_chat_member"]
 
 
 class Dispatcher:
@@ -60,6 +60,8 @@ async def configure(telegram: TelegramApi, settings: BotSettings) -> None:
     await telegram.call("setMyCommands", {"commands": [{"command": c, "description": d} for c, d in COMMANDS],
                                           "language_code": "uz"})
     await telegram.call("setMyCommands", {"commands": [{"command": c, "description": d} for c, d in COMMANDS]})
+    await telegram.call("setMyCommands", {"commands": [{"command": c, "description": d} for c, d in GROUP_COMMAND_MENU],
+                                          "scope": {"type": "all_group_chats"}})
     if settings.mini_app_url:
         await telegram.call("setChatMenuButton", {"menu_button": {"type": "web_app", "text": "Mini App",
                                                                   "web_app": {"url": settings.mini_app_url}}})

@@ -78,6 +78,18 @@ def start_route(payload: str) -> str | None:
     return None
 
 
+# Commands the bot answers in group chats (privacy mode: it only sees commands there).
+GROUP_COMMANDS = {"kodlar": "codes", "promokod": "codes", "promokodlar": "codes", "codes": "codes",
+                  "yangilik": "news", "yangiliklar": "news", "news": "news",
+                  "personaj": "character", "character": "character", "characters": "character",
+                  "yordam": "help", "help": "help", "start": "help"}
+GROUP_COMMAND_MENU = [("kodlar", "Faol promokodlar"), ("yangilik", "So‘nggi yangiliklar"),
+                      ("personaj", "Personaj: /personaj Adler"), ("yordam", "Bot haqida")]
+GROUP_WELCOME = ("👋 Salom! Men <b>NTEUZB Assistant</b> — Neverness to Everness bo‘yicha o‘zbekcha yordamchi.\n\n"
+                 "Guruhda buyruqlar:\n/kodlar — faol promokodlar\n/yangilik — so‘nggi yangiliklar\n"
+                 "/personaj Adler — personaj haqida\n\nYangi promokod yoki yangilik chiqsa, shu yerga e’lon qilaman. "
+                 "Istalgan chatda <code>@{bot} nom</code> deb yozib, kartochka ulashish ham mumkin.")
+
 ERROR_TEXT = "⚠️ Ma’lumotni hozir yuklab bo‘lmadi. Birozdan keyin qayta urinib ko‘ring."
 NOT_FOUND_TEXT = "Bu ma’lumot topilmadi yoki o‘chirilgan."
 BLOCKED_TEXT = "Hisobingiz administrator tomonidan cheklangan. Savollar bo‘lsa, @nteuzbchat orqali murojaat qiling."
@@ -156,6 +168,8 @@ class BotApp:
         self.bot_username = bot_username.lstrip("@")
         self.throttle = Throttle()
         self.states: dict[int, tuple[str, float]] = {}   # chat_id -> (state, expires); single-process FSM
+        self.admin_drafts: dict[int, dict[str, str]] = {}  # chat_id -> promo code / broadcast being prepared
+        self.group_throttle = Throttle(limit=12, window=60.0)
         self.known: dict[int, tuple[bool, float]] = {}  # telegram_id -> (is_blocked, checked_at)
 
     # ----- plumbing -------------------------------------------------------------------------
@@ -167,6 +181,13 @@ class BotApp:
                 await self._on_inline_query(update["inline_query"])
             elif "message" in update and update["message"].get("chat", {}).get("type") == "private":
                 await self._on_message(update["message"])
+            elif "my_chat_member" in update:
+                await self._on_membership(update["my_chat_member"])
+            elif "message" in update and update["message"].get("chat", {}).get("type") in ("group", "supergroup"):
+                try:
+                    await self._on_group_message(update["message"])
+                except TelegramError as error:  # e.g. no right to write in that group: not a user block
+                    log.warning("Group %s: %s", update["message"]["chat"].get("id"), error)
         except TelegramError as error:
             if error.is_blocked:
                 user = (update.get("message") or update.get("callback_query") or {}).get("from") or {}
@@ -240,6 +261,7 @@ class BotApp:
             return
         if command == "cancel":
             self.states.pop(chat_id, None)
+            self.admin_drafts.pop(chat_id, None)
             await self.tg.send_message(chat_id, "Amal bekor qilindi.", reply_markup=kb([back()]))
             return
         if command == "feedback":
@@ -259,6 +281,8 @@ class BotApp:
                 return
             return await self._route(REPLY_ROUTES[text], chat_id, None, user)
         state = self._state(chat_id)
+        if state and state.startswith("adm:"):
+            return await self._admin_step(chat_id, user, state, text)
         if state == "feedback":
             return await self._save_feedback(chat_id, user, text)
         if state and state.startswith("search:"):
@@ -348,6 +372,8 @@ class BotApp:
                 await self._help(chat_id, message_id)
             elif section == "fb":
                 await self._ask_feedback(chat_id, message_id)
+            elif section == "adm":
+                return await self._admin_callback(chat_id, message_id, user, parts[1:])
             elif section == "q":
                 self.states[chat_id] = ("search:" + parts[1], time.monotonic() + 300)
                 await self.tg.send_message(chat_id, "🔍 Qidirish uchun nom yozing (masalan, <i>Adler</i>). Bekor qilish: /cancel")
@@ -780,17 +806,18 @@ class BotApp:
             extra["button"] = {"text": f"«{clip(text, 30)}» topilmadi — botni ochish", "start_parameter": "search"}
         await self.tg.answer_inline_query(query["id"], results, **extra)
 
-    # ----- /admin: sign in to the admin panel from Telegram -------------------------------------------
+    # ----- /admin: admin menu inside the bot ---------------------------------------------------------
     async def _admin(self, chat_id: int, message: dict[str, Any], text: str) -> None:
-        """/admin -> login link if linked; /admin <password> or /admin <login> <password> links first;
+        """/admin -> admin menu (linked accounts); /admin <password> or /admin <login> <password> links first;
         /admin uzish -> unlink. A message with a password is deleted at once so it does not stay in the chat."""
         args = text.split(maxsplit=1)[1].strip() if len(text.split(maxsplit=1)) > 1 else ""
         user_id = message["from"]["id"]
-        username = password = None
         if args.lower() in ("uzish", "chiqish", "logout"):
             await self.api.admin_link(user_id, action="unlink")
+            self.admin_drafts.pop(chat_id, None)
             await self.tg.send_message(chat_id, "🔓 Telegram hisobingiz admin paneldan uzildi.")
             return
+        username = password = None
         if args:
             try:
                 await self.tg.delete_message(chat_id, message["message_id"])
@@ -798,27 +825,228 @@ class BotApp:
                 pass
             parts = args.split(maxsplit=1)
             username, password = (parts[0], parts[1]) if len(parts) == 2 else (None, parts[0])
+        await self._admin_menu(chat_id, None, user_id, username=username, password=password)
+
+    async def _admin_menu(self, chat_id: int, message_id: int | None, user_id: int, *, username: str | None = None,
+                          password: str | None = None) -> None:
         try:
-            data = await self.api.admin_link(user_id, username=username, password=password)
+            link = await self.api.admin_link(user_id, username=username, password=password)
+            menu = await self.api.admin_action(user_id, "menu")
         except BackendError as error:
             replies = {
-                401: "❌ Login yoki parol noto‘g‘ri. Xabaringiz o‘chirildi.",
-                404: "🔐 Admin panelga kirish uchun: <code>/admin parol</code>\n"
-                     "(yoki <code>/admin login parol</code>). Parolli xabar darhol o‘chiriladi.",
+                401: "❌ Parol noto‘g‘ri. Xabaringiz o‘chirildi, qayta urinib ko‘ring: <code>/admin parol</code>",
+                404: "🔐 <b>Admin menyu</b>\n\nBirinchi marta kirish uchun botga yozing:\n<code>/admin parol</code>\n"
+                     "(parol — saytning admin paroli). Parolli xabar darhol o‘chiriladi. Keyin shunchaki /admin yozasiz.",
                 429: "⏳ Juda ko‘p urinish. 15 daqiqadan keyin qayta urinib ko‘ring.",
             }
             await self.tg.send_message(chat_id, replies.get(error.status, ERROR_TEXT))
             return
-        minutes = max(1, int(data.get("expires_in", 120)) // 60)
-        parts = urlsplit(data["url"])
+        stats = menu["stats"]
+        text = (f"🛠 <b>Admin menyu</b> · {E(menu['role_label'])}\n\n"
+                f"👥 Foydalanuvchilar: <b>{stats['users']}</b> (7 kunda yangi: {stats['new_7d']}, faol: {stats['active_7d']})\n"
+                f"💬 Guruhlar: <b>{stats['groups']}</b>\n"
+                f"🎁 Faol promokodlar: <b>{stats['promos_active']}</b>\n"
+                f"✉️ Yangi fikrlar: <b>{stats['feedback_new']}</b> · Navbatdagi xabarlar: {stats['notifications_pending']}\n\n"
+                "Kerakli amalni tanlang:")
+        parts = urlsplit(link["url"])
         panel = f"{parts.scheme}://{parts.netloc}/admin-panel/"
+        rows = []
+        if menu["can"]["content"]:
+            rows.append([btn("➕ Promokod qo‘shish", "adm:promo")])
+        if menu["can"]["broadcast"]:
+            rows.append([btn("📢 Hammaga xabar yuborish", "adm:bc")])
+        rows.append([btn("🔄 Statistikani yangilash", "adm:menu")])
+        rows.append([{"text": "🖥 To‘liq admin panel", "web_app": {"url": panel}}])
+        rows.append([{"text": "🌐 Brauzerda ochish", "url": link["url"]}, btn("🔓 Uzish", "adm:unlink")])
+        await self._show(chat_id, message_id, text, {"inline_keyboard": rows})
+
+    async def _admin_callback(self, chat_id: int, message_id: int | None, user: dict[str, Any], parts: list[str]) -> str | None:
+        action = parts[0] if parts else "menu"
+        user_id = user["id"]
+        if action == "menu":
+            await self._admin_menu(chat_id, message_id, user_id)
+        elif action == "unlink":
+            await self.api.admin_link(user_id, action="unlink")
+            self.admin_drafts.pop(chat_id, None)
+            await self._show(chat_id, message_id, "🔓 Telegram hisobingiz admin paneldan uzildi.", None)
+        elif action == "cancel":
+            self.states.pop(chat_id, None)
+            self.admin_drafts.pop(chat_id, None)
+            await self._show(chat_id, message_id, "Bekor qilindi.", kb([[btn("🛠 Admin menyu", "adm:menu")]]))
+        elif action == "promo":
+            self.admin_drafts[chat_id] = {}
+            self.states[chat_id] = ("adm:promo:code", time.monotonic() + 900)
+            await self.tg.send_message(chat_id, "➕ <b>Yangi promokod</b> (1/3)\n\nKodni yozing, masalan: <code>COMEBACK</code>",
+                                       reply_markup=kb([[btn("❌ Bekor qilish", "adm:cancel")]]))
+        elif action == "skip" and self._state(chat_id) == "adm:promo:expiry":
+            await self._admin_promo_confirm(chat_id)
+        elif action == "bc":
+            self.admin_drafts[chat_id] = {}
+            self.states[chat_id] = ("adm:bc:text", time.monotonic() + 900)
+            await self.tg.send_message(chat_id, "📢 <b>Hammaga xabar</b>\n\nXabar matnini yozing. Birinchi qator — sarlavha "
+                                                "(qalin bo‘ladi), qolgani — matn.",
+                                       reply_markup=kb([[btn("❌ Bekor qilish", "adm:cancel")]]))
+        elif action == "ok":
+            return await self._admin_submit(chat_id, message_id, user_id, parts[1] if len(parts) > 1 else "")
+        else:
+            return "Bu tugma eskirgan. /admin ni yozing."
+        return None
+
+    async def _admin_step(self, chat_id: int, user: dict[str, Any], state: str, text: str) -> None:
+        draft = self.admin_drafts.setdefault(chat_id, {})
+        cancel = [btn("❌ Bekor qilish", "adm:cancel")]
+        if state == "adm:promo:code":
+            code = text.strip()
+            if not re.fullmatch(r"[A-Za-z0-9_-]{3,40}", code):
+                await self.tg.send_message(chat_id, "Kod faqat lotin harf, raqam, - yoki _ dan iborat bo‘lsin (3–40 belgi). "
+                                                    "Qayta yozing.", reply_markup=kb([cancel]))
+                return
+            draft["code"] = code
+            self.states[chat_id] = ("adm:promo:url", time.monotonic() + 900)
+            await self.tg.send_message(chat_id, f"➕ <b>{E(code)}</b> (2/3)\n\nManba havolasini yuboring — kod e’lon qilingan joy "
+                                                "(rasmiy kanal, post). <code>https://</code> bilan boshlansin.",
+                                       reply_markup=kb([cancel]), link_preview_options={"is_disabled": True})
+        elif state == "adm:promo:url":
+            url = text.strip()
+            if not url.startswith("https://") or " " in url:
+                await self.tg.send_message(chat_id, "Havola <code>https://</code> bilan boshlanishi kerak. Qayta yuboring.",
+                                           reply_markup=kb([cancel]))
+                return
+            draft["url"] = url
+            self.states[chat_id] = ("adm:promo:expiry", time.monotonic() + 900)
+            await self.tg.send_message(chat_id, "➕ (3/3) Kod qachongacha amal qiladi? Sanani <code>2026-12-31</code> ko‘rinishida "
+                                                "yozing yoki o‘tkazib yuboring.",
+                                       reply_markup=kb([[btn("⏭ Muddati noma’lum", "adm:skip")], cancel]))
+        elif state == "adm:promo:expiry":
+            day = text.strip()
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+                await self.tg.send_message(chat_id, "Sana <code>YYYY-MM-DD</code> ko‘rinishida bo‘lsin, masalan <code>2026-12-31</code>.",
+                                           reply_markup=kb([[btn("⏭ Muddati noma’lum", "adm:skip")], cancel]))
+                return
+            draft["expiry"] = day
+            await self._admin_promo_confirm(chat_id)
+        elif state == "adm:bc:text":
+            try:
+                preview = await self.api.admin_action(user["id"], "broadcast_preview", text=text)
+            except BackendError as error:
+                await self.tg.send_message(chat_id, error.message or ERROR_TEXT, reply_markup=kb([cancel]))
+                return
+            draft["text"] = text
+            self.states[chat_id] = ("adm:bc:confirm", time.monotonic() + 900)
+            body = f"\n\n{E(preview['body'])}" if preview["body"] else ""
+            await self.tg.send_message(
+                chat_id, f"📢 <b>Ko‘rinishi:</b>\n\n<b>{E(preview['title'])}</b>{body}\n\n"
+                         f"👥 <b>{preview['recipients']}</b> kishiga yuboriladi. Tasdiqlaysizmi?",
+                reply_markup=kb([[btn("✅ Yuborish", "adm:ok:bc")], cancel]))
+        else:
+            await self.tg.send_message(chat_id, "Pastdagi tugmalardan birini bosing.", reply_markup=kb([cancel]))
+
+    async def _admin_promo_confirm(self, chat_id: int) -> None:
+        draft = self.admin_drafts.get(chat_id) or {}
+        self.states[chat_id] = ("adm:promo:confirm", time.monotonic() + 900)
+        expiry = draft.get("expiry") or "ko‘rsatilmagan"
         await self.tg.send_message(
-            chat_id,
-            f"🔐 <b>Admin panel</b> · {E(data.get('role_label', ''))}\n\n"
-            "• <b>Telegram ichida ochish</b> — parolsiz, darhol kiradi.\n"
-            f"• <b>Brauzerda ochish</b> — havola {minutes} daqiqa ishlaydi va faqat bir marta ochiladi.\n\n"
-            "Keyingi safar shunchaki /admin yozing. Ulanishni bekor qilish: <code>/admin uzish</code>",
-            reply_markup=kb([[{"text": "🔐 Telegram ichida ochish", "web_app": {"url": panel}}],
-                             [{"text": "🌐 Brauzerda ochish", "url": data["url"]}]]),
+            chat_id, f"➕ <b>Tekshiring:</b>\n\nKod: <code>{E(draft.get('code', ''))}</code>\nManba: {E(draft.get('url', ''))}\n"
+                     f"Muddati: {E(expiry)}\n\nQo‘shilgach sayt, bot va Mini App’da chiqadi, obunachilar va guruhlarga "
+                     "e’lon qilinadi.",
+            reply_markup=kb([[btn("✅ Qo‘shish", "adm:ok:promo")], [btn("❌ Bekor qilish", "adm:cancel")]]),
             link_preview_options={"is_disabled": True})
 
+    async def _admin_submit(self, chat_id: int, message_id: int | None, user_id: int, what: str) -> str | None:
+        draft = self.admin_drafts.get(chat_id) or {}
+        expected = {"promo": "adm:promo:confirm", "bc": "adm:bc:confirm"}.get(what)
+        if expected is None or self._state(chat_id) != expected:
+            return "Bu tugma eskirgan. /admin ni yozing."
+        self.states.pop(chat_id, None)  # a double tap cannot submit twice
+        self.admin_drafts.pop(chat_id, None)
+        back_btn = kb([[btn("🛠 Admin menyu", "adm:menu")]])
+        try:
+            if what == "promo":
+                result = await self.api.admin_action(user_id, "promo_create", code=draft.get("code"), url=draft.get("url"),
+                                                     expiry=draft.get("expiry"))
+                await self._show(chat_id, message_id, f"✅ <code>{E(result['code'])}</code> qo‘shildi. Sayt, bot va Mini App’da "
+                                                      "ko‘rinadi; obunachilar va guruhlarga e’lon yuboriladi.", back_btn)
+            else:
+                result = await self.api.admin_action(user_id, "broadcast_send", text=draft.get("text"))
+                await self._show(chat_id, message_id, f"✅ Xabar navbatga qo‘yildi: <b>{result['recipients']}</b> kishiga "
+                                                      "bir necha daqiqada yetib boradi.", back_btn)
+        except BackendError as error:
+            messages = {403: "Bu amal uchun huquqingiz yetarli emas.", 404: "Admin ulanishi bekor bo‘lgan. /admin parol yuboring.",
+                        409: "Bu promokod allaqachon bor."}
+            await self._show(chat_id, message_id, "❌ " + (messages.get(error.status) or error.message or ERROR_TEXT), back_btn)
+        return None
+
+    # ----- groups ---------------------------------------------------------------------------------------
+    async def _on_membership(self, update: dict[str, Any]) -> None:
+        chat = update.get("chat") or {}
+        if chat.get("type") not in ("group", "supergroup"):
+            return
+        status = (update.get("new_chat_member") or {}).get("status")
+        active = status in ("member", "administrator")
+        added_by = (update.get("from") or {}).get("id")
+        await self.api.report_group(chat, active, added_by if active else None)
+        if active and (update.get("old_chat_member") or {}).get("status") in ("left", "kicked", None):
+            await self.tg.send_message(chat["id"], GROUP_WELCOME.format(bot=E(self.bot_username)),
+                                       reply_markup=kb([[{"text": "📱 Botni ochish", "url": f"https://t.me/{self.bot_username}"}]]))
+
+    async def _on_group_message(self, message: dict[str, Any]) -> None:
+        text = (message.get("text") or "").strip()
+        if not text.startswith("/"):
+            return  # privacy mode: the bot only reacts to commands in groups
+        head, _, args = text.partition(" ")
+        command, _, target = head[1:].partition("@")
+        if target and target.lower() != self.bot_username.lower():
+            return  # a command for another bot
+        command = command.lower()
+        chat = message["chat"]
+        if command not in GROUP_COMMANDS or not self.group_throttle.allow(chat["id"]):
+            return
+        try:
+            await self.api.report_group(chat, True)
+        except BackendError:
+            pass
+        bot_url = f"https://t.me/{self.bot_username}"
+        kind = GROUP_COMMANDS[command]
+        try:
+            if kind == "codes":
+                items = (await self.api.promocodes("active"))["items"][:10]
+                lines = ["🎁 <b>Faol promokodlar</b>\n"]
+                for item in items:
+                    expiry = f" — {fmt_date(item['expiry'])} gacha" if item.get("expiry") else ""
+                    lines.append(f"<code>{E(item['code'])}</code>{expiry}")
+                lines.append("\nKodni bosib nusxalang. O‘yinda: <i>Sozlamalar → Promokod</i>." if items else
+                             "Hozircha faol promokod yo‘q. Yangisi chiqsa, shu yerga e’lon qilaman.")
+                markup = kb([[{"text": "🎁 Botda ochish", "url": bot_url + "?start=codes"}]])
+            elif kind == "news":
+                items = (await self.api.news(1))["items"][:3]
+                lines = ["📰 <b>So‘nggi yangiliklar</b>\n"]
+                for item in items:
+                    title = E(clip(item["title"], 120))
+                    link = item.get("url") or ""
+                    lines.append(f"• <a href=\"{E(link)}\">{title}</a>" if link.startswith("https://") else f"• {title}")
+                markup = kb([[{"text": "📰 Botda ko‘proq", "url": bot_url}]])
+            elif kind == "character":
+                query = args.strip()[:60]
+                if len(query) < 2:
+                    await self.tg.send_message(chat["id"], "Personaj nomini yozing, masalan: <code>/personaj Adler</code>",
+                                               reply_parameters={"message_id": message["message_id"], "allow_sending_without_reply": True})
+                    return
+                items = (await self.api.characters(1, query))["items"][:5]
+                if not items:
+                    lines = [f"«{E(query)}» topilmadi. Inglizcha nomini sinab ko‘ring."]
+                    markup = None
+                else:
+                    first = items[0]
+                    meta = " · ".join(x for x in (f"{first['rank']} daraja" if first.get("rank") else "", first.get("element") or "") if x)
+                    lines = [f"🧑‍🎤 <b>{E(first['name'])}</b>", E(meta)]
+                    if len(items) > 1:
+                        lines.append("\nBoshqalar: " + ", ".join(E(i["name"]) for i in items[1:]))
+                    markup = kb([[{"text": f"📱 {first['name']} profili", "url": f"{bot_url}?start=c_{first['id']}"}]])
+            else:
+                lines = [GROUP_WELCOME.format(bot=E(self.bot_username))]
+                markup = kb([[{"text": "📱 Botni ochish", "url": bot_url}]])
+        except BackendError:
+            lines, markup = [ERROR_TEXT], None
+        await self.tg.send_message(chat["id"], "\n".join(line for line in lines if line is not None),
+                                   reply_markup=markup, reply_parameters={"message_id": message["message_id"], "allow_sending_without_reply": True},
+                                   link_preview_options={"is_disabled": True})

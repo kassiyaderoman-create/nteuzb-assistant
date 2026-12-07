@@ -84,6 +84,17 @@ class Backend:
             body["username"] = username
         return await self._call("POST", "/internal/v1/admin/telegram-login", body=body, internal=True)
 
+    async def report_group(self, chat: dict[str, Any], active: bool, added_by: int | None = None) -> Any:
+        body = {"chat_id": chat["id"], "chat_type": chat.get("type", "group"), "title": (chat.get("title") or "")[:256] or None,
+                "active": active}
+        if added_by:
+            body["added_by"] = added_by
+        return await self._call("POST", "/internal/v1/groups", body=body, internal=True)
+
+    async def admin_action(self, telegram_id: int, action: str, **fields: Any) -> Any:
+        body = {"telegram_id": telegram_id, "action": action, **{k: v for k, v in fields.items() if v not in (None, "")}}
+        return await self._call("POST", "/internal/v1/admin/bot-action", body=body, internal=True)
+
     async def search(self, q: str, limit: int = 5) -> Any:
         return await self._call("GET", "/api/v1/search", params={"q": q, "limit": limit})
 
