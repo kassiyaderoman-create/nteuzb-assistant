@@ -1060,7 +1060,7 @@ class BotApp:
 
     def _card(self, kind: str, item_id: str) -> str:
         """Portrait JPEG made by the API (wide splash art cropped around the character)."""
-        return f"{self.media_base}/api/v1/media/{kind}/{quote(item_id, safe='')}.jpg"
+        return f"{self.media_base}/api/v1/media/{kind}/{quote(item_id, safe='')}.jpg?v=2"  # v: new picture versions (Telegram caches photos by URL)
 
     # Each builder returns (html text, reply markup or None, image url for the preview or None).
     def _deep(self, payload: str) -> str:
