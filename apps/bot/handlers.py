@@ -84,8 +84,13 @@ def start_route(payload: str) -> str | None:
     return None
 
 
+PICKER_PAGE = 24  # names per page in the /p and /a pickers (3 per row)
+PICKER_TITLES = {"c": "🧑‍🎤 <b>Personajni tanlang</b>\nYoki nomini yozing: <code>/p Adler</code>",
+                 "a": "🗡 <b>Arcni tanlang</b>\nYoki nomini yozing: <code>/a Umbrella</code>"}
+
 # Commands the bot answers in group chats (privacy mode: it only sees commands and replies to itself there).
-GROUP_COMMANDS = {"kodlar": "codes", "promokod": "codes", "promokodlar": "codes", "codes": "codes",
+GROUP_COMMANDS = {"kodlar": "codes", "promokod": "codes", "promokodlar": "codes", "codes": "codes", "k": "codes",
+                  "p": "character", "a": "arc",
                   "yangilik": "news", "yangiliklar": "news", "news": "news",
                   "personaj": "character", "character": "character", "characters": "character",
                   "arc": "arc", "arclar": "arc", "arcs": "arc",
@@ -96,15 +101,16 @@ GROUP_COMMANDS = {"kodlar": "codes", "promokod": "codes", "promokodlar": "codes"
 GROUP_PROMPTS = {"character": "🔎 Personaj nomini shu xabarga javob qilib yozing (masalan: Adler).",
                  "arc": "🔎 Arc nomini shu xabarga javob qilib yozing (masalan: Umbrella).",
                  "search": "🔎 Nima qidiramiz? Shu xabarga javob qilib yozing."}
-GROUP_COMMAND_MENU = [("kodlar", "Faol promokodlar"), ("yangilik", "So‘nggi yangiliklar"),
+GROUP_COMMAND_MENU = [("p", "Personajlar ro‘yxati (yoki /p Adler)"), ("a", "Arclar ro‘yxati (yoki /a Umbrella)"),
+                      ("kodlar", "Faol promokodlar"), ("yangilik", "So‘nggi yangiliklar"),
                       ("personaj", "Personaj: /personaj Adler"), ("arc", "Arc: /arc Umbrella"),
                       ("qidir", "Hamma joydan qidirish"), ("qollanma", "Qo‘llanmalar"),
                       ("versiya", "O‘yin versiyasi va bannerlar"), ("yordam", "Bot haqida")]
 GROUP_WELCOME = ("👋 Salom! Men <b>NTEUZB Assistant</b> — Neverness to Everness bo‘yicha o‘zbekcha yordamchi.\n\n"
                  "<b>Guruhda buyruqlar:</b>\n"
+                 "/p — personajlar ro‘yxati, bittasini tanlang (yoki /p Adler)\n"
+                 "/a — Arclar ro‘yxati (yoki /a Umbrella)\n"
                  "/kodlar — faol promokodlar\n"
-                 "/personaj Adler — personaj, jihozlash tavsiyasi\n"
-                 "/arc Umbrella — Arc ko‘rsatkichlari, kimga mos\n"
                  "/qidir nom — hamma bo‘limdan qidirish\n"
                  "/qollanma — qo‘llanmalar\n"
                  "/yangilik — so‘nggi yangiliklar\n"
@@ -399,6 +405,11 @@ class BotApp:
                 await self._help(chat_id, message_id)
             elif section == "fb":
                 await self._ask_feedback(chat_id, message_id)
+            elif section == "gl":
+                text_out, markup = await self._picker(parts[1], int(parts[2]))
+                await self._show(chat_id, message_id, text_out, markup)
+            elif section == "gk":
+                await self._picked(chat_id, message_id, parts[1], ":".join(parts[2:]))
             elif section == "adm":
                 return await self._admin_callback(chat_id, message_id, user, parts[1:])
             elif section == "q":
@@ -1041,6 +1052,10 @@ class BotApp:
             pass
         reply = {"message_id": message["message_id"], "allow_sending_without_reply": True}
         query = args.strip()[:60]
+        if kind in ("character", "arc") and len(query) < 2:
+            text_out, markup = await self._picker("c" if kind == "character" else "a", 1)
+            await self.tg.send_message(chat["id"], text_out, reply_markup=markup, reply_parameters=reply)
+            return
         if kind in GROUP_PROMPTS and len(query) < 2:
             await self.tg.send_message(chat["id"], GROUP_PROMPTS[kind], reply_parameters=reply,
                                        reply_markup={"force_reply": True, "selective": True,
@@ -1050,13 +1065,44 @@ class BotApp:
             text_out, markup, image = await GROUP_BUILDERS[kind](self, query)
         except BackendError as error:
             text_out, markup, image = (NOT_FOUND_TEXT if error.status == 404 else ERROR_TEXT), None, None
-        if image and image.startswith("https://") and len(text_out) <= 1024:
+        await self._send_card(chat["id"], text_out, markup, image, reply)
+
+    async def _send_card(self, chat_id: int, text: str, markup: Any, image: str | None, reply: dict[str, Any] | None) -> None:
+        if image and image.startswith("https://") and len(text) <= 1024:
             try:
-                await self.tg.send_photo(chat["id"], image, text_out, reply_markup=markup, reply_parameters=reply)
+                await self.tg.send_photo(chat_id, image, text, reply_markup=markup, reply_parameters=reply)
                 return
             except TelegramError as error:  # picture unavailable: fall back to text
                 log.info("Group photo failed, sending text: %s", error)
-        await self.tg.send_message(chat["id"], clip(text_out, 4096), reply_markup=markup, reply_parameters=reply)
+        await self.tg.send_message(chat_id, clip(text, 4096), reply_markup=markup, reply_parameters=reply)
+
+    async def _picker(self, kind: str, page: int) -> tuple[str, dict[str, Any]]:
+        """All characters or arcs as buttons (3 per row), paged; a tap sends that card (callback gk:<kind>:<id>)."""
+        if kind not in PICKER_TITLES or page < 1:
+            raise ValueError(kind)
+        fetch = self.api.characters if kind == "c" else self.api.arcs
+        data = await fetch(page, per_page=PICKER_PAGE)
+        items = data["items"]
+        buttons = [btn(clip(item["name"], 24), f"gk:{kind}:{item['id']}") for item in items
+                   if len(f"gk:{kind}:{item['id']}".encode()) <= 64]
+        rows = [buttons[i:i + 3] for i in range(0, len(buttons), 3)]
+        pages = max(1, -(-int(data.get("total") or len(items)) // PICKER_PAGE))
+        if pages > 1:
+            nav = []
+            if page > 1:
+                nav.append(btn("◀️", f"gl:{kind}:{page - 1}"))
+            nav.append(btn(f"{page}/{pages}", "noop"))
+            if page < pages:
+                nav.append(btn("▶️", f"gl:{kind}:{page + 1}"))
+            rows.append(nav)
+        return PICKER_TITLES[kind], kb(rows)
+
+    async def _picked(self, chat_id: int, message_id: int | None, kind: str, item_id: str) -> None:
+        if kind not in PICKER_TITLES or not item_id:
+            raise ValueError(kind)
+        text_out, markup, image = await (self._character_card(item_id) if kind == "c" else self._arc_card(item_id))
+        reply = {"message_id": message_id, "allow_sending_without_reply": True} if message_id else None
+        await self._send_card(chat_id, text_out, markup, image, reply)
 
     def _card(self, kind: str, item_id: str) -> str:
         """Portrait JPEG made by the API (wide splash art cropped around the character)."""
@@ -1096,7 +1142,11 @@ class BotApp:
             return (f"«{E(query)}» nomli personaj topilmadi.\nArc bo‘lsa: <code>/arc {E(query)}</code> · "
                     f"hamma joydan: <code>/qidir {E(query)}</code>"), None, None
         best = next((i for i in items if i["name"].lower() == query.lower()), items[0])
-        item = await self.api.character(best["id"])
+        others = [i["name"] for i in items if i["id"] != best["id"]][:5]
+        return await self._character_card(best["id"], others)
+
+    async def _character_card(self, character_id: str, others: list[str] | None = None) -> tuple[str, Any, Any]:
+        item = await self.api.character(character_id)
         profile = item.get("profile") or {}
         lines = [f"🧑‍🎤 <b>{E(item['name'])}</b>" + (f" — {E(profile['subtitle'])}" if profile.get("subtitle") else "")]
         facts = [("Daraja", item.get("rank")), ("Element", item.get("element")), ("Roli", profile.get("role")),
@@ -1106,7 +1156,6 @@ class BotApp:
         if build:
             lines.append("\n⚙️ <b>Jihozlash tavsiyasi</b>")
             lines += [f"• {E(pair['label'])}: {E(clip(pair['value'], 160))}" for pair in build[:5]]
-        others = [i["name"] for i in items if i["id"] != best["id"]][:5]
         if others:
             lines.append("\nO‘xshash: " + ", ".join(E(name) for name in others))
         rows = [[{"text": f"📱 {item['name']} — to‘liq profil", "url": self._deep("c_" + item["id"])}]]
@@ -1121,7 +1170,11 @@ class BotApp:
             return (f"«{E(query)}» nomli Arc topilmadi.\nPersonaj bo‘lsa: <code>/personaj {E(query)}</code> · "
                     f"hamma joydan: <code>/qidir {E(query)}</code>"), None, None
         best = next((i for i in items if i["name"].lower() == query.lower()), items[0])
-        item = await self.api.arc(best["id"])
+        others = [i["name"] for i in items if i["id"] != best["id"]][:5]
+        return await self._arc_card(best["id"], others)
+
+    async def _arc_card(self, arc_id: str, others: list[str] | None = None) -> tuple[str, Any, Any]:
+        item = await self.api.arc(arc_id)
         lines = [f"🗡 <b>{E(item['name'])}</b>"]
         meta = " · ".join(E(v) for v in ((item.get("rank") or "") and item["rank"] + " daraja", item.get("arc_type")) if v)
         if meta:
@@ -1137,7 +1190,6 @@ class BotApp:
         users = item.get("recommended_for") or []
         if users:
             lines.append("\n🧑‍🎤 <b>Kimga mos:</b> " + ", ".join(E(c["name"]) for c in users[:6]))
-        others = [i["name"] for i in items if i["id"] != best["id"]][:5]
         if others:
             lines.append("\nO‘xshash: " + ", ".join(E(name) for name in others))
         rows = [[{"text": f"📱 {item['name']} — batafsil", "url": self._deep("a_" + item["id"])}]]

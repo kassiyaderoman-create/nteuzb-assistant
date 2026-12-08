@@ -54,14 +54,14 @@ class Backend:
     async def promocodes(self, status: str = "active") -> Any:
         return await self._call("GET", "/api/v1/promocodes", params={"status": status})
 
-    async def characters(self, page: int = 1, q: str | None = None, rank: str | None = None) -> Any:
-        return await self._call("GET", "/api/v1/characters", params={"page": page, "per_page": 8, "q": q, "rank": rank, "sort": "name"})
+    async def characters(self, page: int = 1, q: str | None = None, rank: str | None = None, per_page: int = 8) -> Any:
+        return await self._call("GET", "/api/v1/characters", params={"page": page, "per_page": per_page, "q": q, "rank": rank, "sort": "name"})
 
     async def character(self, character_id: str) -> Any:
         return await self._call("GET", "/api/v1/characters/" + quote(character_id, safe=""))
 
-    async def arcs(self, page: int = 1, q: str | None = None, rank: str | None = None) -> Any:
-        return await self._call("GET", "/api/v1/arcs", params={"page": page, "per_page": 8, "q": q, "rank": rank, "sort": "name"})
+    async def arcs(self, page: int = 1, q: str | None = None, rank: str | None = None, per_page: int = 8) -> Any:
+        return await self._call("GET", "/api/v1/arcs", params={"page": page, "per_page": per_page, "q": q, "rank": rank, "sort": "name"})
 
     async def arc(self, arc_id: str) -> Any:
         return await self._call("GET", "/api/v1/arcs/" + quote(arc_id, safe=""))
