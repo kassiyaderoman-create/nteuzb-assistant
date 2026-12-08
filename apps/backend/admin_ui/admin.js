@@ -147,9 +147,11 @@ function layout(content) {
     try { await api("/logout", {method: "POST"}); } catch { /* session may already be gone */ }
     state.session = null; render();
   }}, "Chiqish");
+  // on a phone the menu is one swipeable row: keep the open section visible in it
+  setTimeout(() => document.querySelector(".side nav [aria-current=page]")?.scrollIntoView({block: "nearest", inline: "center"}), 0);
   return h("div", {class: "layout"},
-    h("aside", {class: "side"}, h("div", {class: "brand"}, "nte", h("b", {}, "uzb")), nav,
-      h("div", {class: "who"}, `${state.session.actor} · ${state.session.role_label}`, h("br"), logout)),
+    h("aside", {class: "side"}, h("div", {class: "brand"}, "nte", h("b", {}, "uzb")), h("nav", {"aria-label": "Bo‘limlar"}, nav),
+      h("div", {class: "who"}, h("span", {}, `${state.session.actor} · ${state.session.role_label}`), logout)),
     h("main", {id: "main"}, content));
 }
 
@@ -477,11 +479,11 @@ async function syncView(root) {
   put(root, h("h1", {}, "Sinxronizatsiya markazi"), message,
     data.site_error ? h("div", {class: "notice error"}, data.site_error) : null,
     h("div", {class: "card"}, table([
-      ["Vazifa", job => job.label], ["Qayerda", job => job.where === "website" ? "Sayt (GitHub Actions, har 30 daqiqa)" : "Backend"],
+      ["Vazifa", job => job.label], ["Qayerda", job => job.where === "website" ? "Sayt · har 30 daqiqa" : "Backend"],
       ["Oxirgi ishga tushish", job => fmtDate(siteJobs.get(job.id)?.startedAt)],
       ["Oxirgi muvaffaqiyat", job => fmtDate(siteJobs.get(job.id)?.lastSuccessAt)],
       ["Holat", job => { const s = siteJobs.get(job.id); return s ? pill(s.ok ? "ok" : "xato", s.ok ? "ok" : "bad") : "—"; }],
-      ["", job => job.where === "website" ? h("a", {href: SITE_SYNC_URL, target: "_blank", rel: "noopener"}, "GitHub’da ishga tushirish ↗")
+      ["", job => job.where === "website" ? h("a", {href: SITE_SYNC_URL, target: "_blank", rel: "noopener"}, "GitHub’da ↗")
         : can("sync.run") ? h("button", {onclick: async (event) => busy(event.currentTarget, async () => {
         try {
           const result = await api(`/sync-jobs/${job.id}/run`, {method: "POST"});
