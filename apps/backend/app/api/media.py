@@ -25,6 +25,9 @@ ARC_CARD_HEIGHT = 1000
 BACKGROUND = (11, 15, 23)
 MAX_BYTES = 8 * 1024 * 1024
 CACHE_SECONDS = 24 * 3600
+FALLBACK_CACHE_SECONDS = 600  # a fallback picture (the card was not reachable) is retried soon
+# The site repository is public; while a site deploy is pending, its committed arc cards are read from GitHub.
+SITE_REPO_RAW = "https://raw.githubusercontent.com/kassiyaderoman-create/nteuzb/main/dist"
 _cache: dict[str, tuple[float, bytes]] = {}
 
 
@@ -69,24 +72,34 @@ async def card(request: Request) -> Response:
     items = await (app.content.characters() if kind == "character" else app.content.arcs())
     item = next((entry for entry in items if entry["id"] == item_id), None)
     site = urlsplit(app.settings.site_url).netloc
-    sources = [((item or {}).get("card_image"), "arc_card")] if kind == "arc" else []
-    sources.append(((item or {}).get("image"), kind))
-    sources = [(url, mode) for url, mode in sources
-               if url and urlsplit(url).netloc == site and urlsplit(url).scheme in ("https", "http")]
+    sources: list[tuple[str, str]] = []
+    card_url = (item or {}).get("card_image") if kind == "arc" else None
+    if card_url and urlsplit(card_url).netloc == site:
+        sources.append((card_url, "arc_card"))
+        path = urlsplit(card_url).path
+        if path.startswith("/assets/arcs/cards/"):
+            sources.append((SITE_REPO_RAW + path, "arc_card"))
+    image_url = (item or {}).get("image")
+    if image_url and urlsplit(image_url).netloc == site and urlsplit(image_url).scheme in ("https", "http"):
+        sources.append((image_url, kind))
     if not sources:
         raise ApiError(404, "not_found", "Rasm topilmadi.")
     key = f"{kind}:{item_id}:{sources[0][0]}"
     cached = _cache.get(key)
-    if cached and time.monotonic() - cached[0] < CACHE_SECONDS:
+    if cached and time.monotonic() < cached[0]:
         body = cached[1]
     else:
-        body = None
+        body, used = None, None
         for url, mode in sources:  # the arc card first; the icon if the card is missing
-            response = await app.content.http.request("GET", url, timeout=15.0)
+            try:
+                response = await app.content.http.request("GET", url, timeout=15.0)
+            except Exception:  # noqa: BLE001 - try the next source
+                continue
             if response.status != 200 or not response.body or len(response.body) > MAX_BYTES:
                 continue
             try:
                 body = await anyio.to_thread.run_sync(render_card, response.body, mode)
+                used = mode
                 break
             except Exception:  # noqa: BLE001 - a broken image must not become a 500
                 continue
@@ -94,7 +107,8 @@ async def card(request: Request) -> Response:
             raise ApiError(502, "image_unavailable", "Rasmni yuklab bo‘lmadi.")
         if len(_cache) > 300:
             _cache.clear()
-        _cache[key] = (time.monotonic(), body)
+        lifetime = CACHE_SECONDS if used == sources[0][1] else FALLBACK_CACHE_SECONDS
+        _cache[key] = (time.monotonic() + lifetime, body)
     return Response(body, media_type="image/jpeg", headers={"cache-control": "public, max-age=86400"})
 
 
