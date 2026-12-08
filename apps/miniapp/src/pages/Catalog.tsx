@@ -1,4 +1,4 @@
-import { api } from "../api";
+import { api, mediaUrl } from "../api";
 import type { Route } from "../router";
 import { useQuery } from "../query";
 import { Chips, Empty, ErrorState, External, FavButton, Img, Link, PageHeader, Pager, RankBadge, SearchBox, Skeleton,
@@ -127,7 +127,7 @@ export function ArcDetail({id}: { id: string }) {
     <article className="stack detail">
       <div className="profile-hero">
         {arc.card_image
-          ? <Img src={arc.card_image} fallback={arc.image} className="profile-img arc-card" alt={arc.name} />
+          ? <Img src={mediaUrl("arc", arc.id)} fallback={arc.image} className="profile-img arc-card" alt={arc.name} />
           : <Img src={arc.image} className="profile-img square" alt={arc.name} />}
         <div className="profile-head"><RankBadge rank={arc.rank} /><h1>{arc.name}</h1>
           {arc.arc_type ? <p className="muted">{arc.arc_type}</p> : null}<FavButton type="arc" id={arc.id} title={arc.name} /></div>
