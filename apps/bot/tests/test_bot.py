@@ -214,8 +214,24 @@ async def test_group_commands_answer_and_register_the_group(bot, telegram, app) 
     reply = telegram.last("sendMessage")
     assert "<b>Adler</b>" in reply["text"] and reply["reply_markup"]["inline_keyboard"][0][0]["url"].endswith("start=c_adler")
     await bot.handle_update(group_message("/personaj"))
-    prompt = telegram.last("sendMessage")
-    assert "javob qilib" in prompt["text"] and prompt["reply_markup"]["force_reply"] is True
+    picker = telegram.last("sendMessage")
+    assert "Personajni tanlang" in picker["text"]
+    buttons = [b for row in picker["reply_markup"]["inline_keyboard"] for b in row]
+    adler = next(b for b in buttons if b["text"] == "Adler")
+    assert adler["callback_data"] == "gk:c:adler" and all(len(r) <= 3 for r in picker["reply_markup"]["inline_keyboard"])
+    press = callback(adler["callback_data"])
+    press["callback_query"]["message"]["chat"] = {"id": -100777, "type": "supergroup"}
+    await bot.handle_update(press)
+    card = telegram.last("sendMessage")
+    assert card["chat_id"] == -100777 and "<b>Adler</b>" in card["text"] and card["reply_parameters"]["message_id"] == 55
+    await bot.handle_update(group_message("/a"))
+    arcs = telegram.last("sendMessage")
+    assert "Arcni tanlang" in arcs["text"] and arcs["reply_markup"]["inline_keyboard"][-1][-1]["callback_data"] == "gl:a:2"
+    turn = callback("gl:a:3")
+    turn["callback_query"]["message"]["chat"] = {"id": -100777, "type": "supergroup"}
+    await bot.handle_update(turn)
+    page3 = telegram.last("editMessageText")
+    assert "gk:a:arc_fork_GoldRecord" in str(page3["reply_markup"]) and page3["reply_markup"]["inline_keyboard"][-1][0]["callback_data"] == "gl:a:2"
     await bot.handle_update(group_message("/yangilik"))
     assert "yangiliklar" in telegram.last("sendMessage")["text"].lower()
     group = await app.state.nteuzb.db.run(lambda c: c.one("SELECT * FROM group_chats WHERE chat_id = -100777"))
@@ -395,9 +411,7 @@ def reply_to_bot(text: str, prompt: str, chat_id: int = -100777) -> dict:
 
 async def test_group_reply_flow_arc_search_guides_and_game(bot, telegram) -> None:  # noqa: ANN001
     from apps.bot.handlers import GROUP_PROMPTS
-    await bot.handle_update(group_message("/characters@NTEUZB_assistant_bot"))
-    prompt = telegram.last("sendMessage")["text"]
-    await bot.handle_update(reply_to_bot("Adler", prompt))
+    await bot.handle_update(reply_to_bot("Adler", GROUP_PROMPTS["character"]))  # replies to the older name prompt still work
     card = telegram.last("sendMessage")
     assert "<b>Adler</b>" in card["text"] and "Jihozlash tavsiyasi" in card["text"]
     assert "Ko‘rsatilmagan".lower() not in card["text"].lower()
@@ -419,7 +433,7 @@ async def test_group_reply_flow_arc_search_guides_and_game(bot, telegram) -> Non
     await bot.handle_update(group_message("/versiya"))
     assert "1.5" in telegram.last("sendMessage")["text"]
     await bot.handle_update(group_message("/yordam"))
-    assert "/arc Umbrella" in telegram.last("sendMessage")["text"]
+    assert "/a Umbrella" in telegram.last("sendMessage")["text"]
 
 
 async def test_cards_are_sent_as_portrait_photos(bot, telegram) -> None:  # noqa: ANN001
