@@ -25,6 +25,7 @@ ARC_CARD_HEIGHT = 1000
 BACKGROUND = (11, 15, 23)
 MAX_BYTES = 8 * 1024 * 1024
 CACHE_SECONDS = 24 * 3600
+MEDIA_VERSION = 3  # bump when the pictures behind a card change, so cached cards are rebuilt
 FALLBACK_CACHE_SECONDS = 600  # a fallback picture (the card was not reachable) is retried soon
 # The site repository is public; while a site deploy is pending, its committed arc cards are read from GitHub.
 SITE_REPO_RAW = "https://raw.githubusercontent.com/kassiyaderoman-create/nteuzb/main/dist"
@@ -84,7 +85,7 @@ async def card(request: Request) -> Response:
         sources.append((image_url, kind))
     if not sources:
         raise ApiError(404, "not_found", "Rasm topilmadi.")
-    key = f"{kind}:{item_id}:{sources[0][0]}"
+    key = f"{MEDIA_VERSION}:{kind}:{item_id}:{sources[0][0]}"
     cached = _cache.get(key)
     if cached and time.monotonic() < cached[0]:
         body = cached[1]
