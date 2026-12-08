@@ -196,6 +196,10 @@ class ContentService:
         if kind == "arcs" and curated:
             arc = parsers.parse_arc_markup(raw["markup"])
             item["image"] = self.absolute(arc.get("image"))
+            # large card art (scripts/update-arc-art.py on the site) sits next to the icon: arcs/N.webp -> arcs/cards/N.webp
+            icon = item["image"] or ""
+            item["card_image"] = re.sub(r"/assets/arcs/(\d+)\.webp$", r"/assets/arcs/cards/\1.webp", icon) \
+                if re.search(r"/assets/arcs/\d+\.webp$", icon) else None
             item["rank"] = item["rank"] or arc.get("rank")
             item["arc_type"] = arc.get("type")
             item["stats"] = arc.get("stats")
