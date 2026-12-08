@@ -705,7 +705,7 @@ class BotApp:
         text = ("❓ <b>Yordam</b>\n\n" + commands +
                 "\n\nIstalgan vaqtda personaj, Arc yoki qo‘llanma nomini yozsangiz, bot uni qidiradi.\n"
                 "Promokodlar faqat nteuzb jamoasi tekshirgan manbalardan olinadi. Mukofot va muddat manbada bo‘lmasa, "
-                "biz ularni taxmin qilmaymiz.\n\nSayt: nteuzb.netlify.app · Jamoa chati: @nteuzbchat")
+                "biz ularni taxmin qilmaymiz.\n\nSayt: nteuzb.kassiyaderoman.workers.dev · Jamoa chati: @nteuzbchat")
         await self._show(chat_id, message_id, text, kb([[btn("✍️ Fikr yuborish", "fb")], back()]))
 
     async def _ask_feedback(self, chat_id: int, message_id: int | None) -> None:
