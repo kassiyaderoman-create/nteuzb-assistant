@@ -426,7 +426,7 @@ async def test_cards_are_sent_as_portrait_photos(bot, telegram) -> None:  # noqa
     bot.media_base = "https://api.example"  # production serves the API over https
     await bot.handle_update(group_message("/personaj Adler"))
     photo = telegram.last("sendPhoto")
-    assert photo["photo"] == "https://api.example/api/v1/media/character/adler.jpg"
+    assert photo["photo"] == "https://api.example/api/v1/media/character/adler.jpg?v=2"
     assert "<b>Adler</b>" in photo["caption"] and len(photo["caption"]) <= 1024
     await bot.handle_update(callback("c:i:adler"))
-    assert telegram.last("sendPhoto")["photo"].endswith("/media/character/adler.jpg")
+    assert telegram.last("sendPhoto")["photo"].endswith("/media/character/adler.jpg?v=2")
