@@ -40,10 +40,11 @@ export function External({url, className = "btn", children}: { url: string | nul
   return <button type="button" className={className} onClick={() => { haptic("light"); openExternal(safe); }}>{children}</button>;
 }
 
-export function Img({src, alt = "", className}: { src: string | null | undefined; alt?: string; className?: string }) {
+export function Img({src, alt = "", className, fallback}: { src: string | null | undefined; alt?: string; className?: string; fallback?: string | null }) {
   const [failed, setFailed] = useState(false);
+  const [useFallback, setUseFallback] = useState(false);
   const [wide, setWide] = useState(false);
-  const safe = safeHttps(src);
+  const safe = safeHttps(useFallback ? fallback : src);
   if (!safe || failed) return <div className={"img-fallback " + (className ?? "")} aria-hidden="true"><span>NTE</span></div>;
   // Wide splash art (character standing on the right of a banner) gets the class "wide" so portrait-shaped
   // frames can shift to where the character is instead of cropping the middle of the banner.
@@ -52,7 +53,7 @@ export function Img({src, alt = "", className}: { src: string | null | undefined
     setWide(img.naturalWidth > img.naturalHeight * 1.3);
   };
   const classes = [className, wide ? "wide" : ""].filter(Boolean).join(" ") || undefined;
-  return <img src={safe} alt={alt} className={classes} loading="lazy" decoding="async" onLoad={onLoad} onError={() => setFailed(true)} />;
+  return <img src={safe} alt={alt} className={classes} loading="lazy" decoding="async" onLoad={onLoad} onError={() => (fallback && !useFallback ? setUseFallback(true) : setFailed(true))} />;
 }
 
 export function PageHeader({title, subtitle, action}: { title: string; subtitle?: string; action?: ReactNode }) {
