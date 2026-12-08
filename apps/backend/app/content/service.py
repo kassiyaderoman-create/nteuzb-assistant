@@ -1,4 +1,4 @@
-"""Content adapter: the website (Netlify Blobs + curated files) is the source of truth.
+"""Content adapter: the website (Cloudflare D1 + curated files) is the source of truth.
 
 Reads the worker's /api/content/v1/*.json views and a few public HTML pages,
 normalises them into stable API shapes, caches them briefly and keeps the last
