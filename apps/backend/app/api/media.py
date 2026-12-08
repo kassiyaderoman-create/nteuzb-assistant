@@ -21,6 +21,7 @@ from ..web import ApiError, rate_limit, state
 
 CHARACTER_SIZE = (600, 800)
 ARC_SIZE = (640, 640)
+ARC_CARD_HEIGHT = 1000
 BACKGROUND = (11, 15, 23)
 MAX_BYTES = 8 * 1024 * 1024
 CACHE_SECONDS = 24 * 3600
@@ -36,6 +37,14 @@ def render_card(data: bytes, kind: str) -> bytes:
         source.load()
         image = source.convert("RGBA")
     width, height = image.size
+    if kind == "arc_card":  # tall arc card art: keep its own shape, on the dark background
+        scale = ARC_CARD_HEIGHT / height
+        image = image.resize((max(1, round(width * scale)), ARC_CARD_HEIGHT), Image.Resampling.LANCZOS)
+        canvas = Image.new("RGBA", image.size, BACKGROUND + (255,))
+        canvas.alpha_composite(image)
+        out = io.BytesIO()
+        canvas.convert("RGB").save(out, "JPEG", quality=88, optimize=True, progressive=True)
+        return out.getvalue()
     size = CHARACTER_SIZE if kind == "character" else ARC_SIZE
     target_ratio = size[0] / size[1]
     if width > height * 1.3:  # splash banner: same framing as the Mini App (object-position 88%)
@@ -59,21 +68,30 @@ async def card(request: Request) -> Response:
         raise ApiError(404, "not_found", "Rasm topilmadi.")
     items = await (app.content.characters() if kind == "character" else app.content.arcs())
     item = next((entry for entry in items if entry["id"] == item_id), None)
-    url = (item or {}).get("image") or ""
-    if not url or urlsplit(url).netloc != urlsplit(app.settings.site_url).netloc or urlsplit(url).scheme not in ("https", "http"):
+    site = urlsplit(app.settings.site_url).netloc
+    sources = [((item or {}).get("card_image"), "arc_card")] if kind == "arc" else []
+    sources.append(((item or {}).get("image"), kind))
+    sources = [(url, mode) for url, mode in sources
+               if url and urlsplit(url).netloc == site and urlsplit(url).scheme in ("https", "http")]
+    if not sources:
         raise ApiError(404, "not_found", "Rasm topilmadi.")
-    key = f"{kind}:{item_id}:{url}"
+    key = f"{kind}:{item_id}:{sources[0][0]}"
     cached = _cache.get(key)
     if cached and time.monotonic() - cached[0] < CACHE_SECONDS:
         body = cached[1]
     else:
-        response = await app.content.http.request("GET", url, timeout=15.0)
-        if response.status != 200 or not response.body or len(response.body) > MAX_BYTES:
+        body = None
+        for url, mode in sources:  # the arc card first; the icon if the card is missing
+            response = await app.content.http.request("GET", url, timeout=15.0)
+            if response.status != 200 or not response.body or len(response.body) > MAX_BYTES:
+                continue
+            try:
+                body = await anyio.to_thread.run_sync(render_card, response.body, mode)
+                break
+            except Exception:  # noqa: BLE001 - a broken image must not become a 500
+                continue
+        if body is None:
             raise ApiError(502, "image_unavailable", "Rasmni yuklab bo‘lmadi.")
-        try:
-            body = await anyio.to_thread.run_sync(render_card, response.body, kind)
-        except Exception:  # noqa: BLE001 - a broken image must not become a 500
-            raise ApiError(502, "image_unavailable", "Rasmni qayta ishlab bo‘lmadi.") from None
         if len(_cache) > 300:
             _cache.clear()
         _cache[key] = (time.monotonic(), body)
