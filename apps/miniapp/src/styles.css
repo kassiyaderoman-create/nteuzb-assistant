@@ -188,6 +188,7 @@ a.row-card:active, .row-link:active { border-color: var(--blue); }
 .lead { font-size: 1.02rem; color: var(--text); opacity: .92; }
 .profile-hero { display: grid; grid-template-columns: 132px 1fr; gap: 16px; align-items: end; }
 .profile-img { width: 132px; height: 172px; object-fit: cover; object-position: top; border-radius: 18px; border: 1px solid var(--line2); box-shadow: var(--glow); }
+.profile-img.arc-card { width: 120px; height: 220px; object-fit: contain; background: #0b0f17; }
 .profile-img.square { height: 132px; object-fit: contain; background: var(--surface2); padding: 8px; }
 .profile-head { display: grid; gap: 6px; justify-items: start; }
 .facts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 0; }

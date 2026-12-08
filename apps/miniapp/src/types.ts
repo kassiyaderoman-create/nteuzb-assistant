@@ -11,7 +11,7 @@ export interface Promo {
 }
 export interface CatalogItem {
   id: string; catalog_id: string; name: string; rank: string | null; element: string | null; page_url: string | null;
-  source_url: string; has_profile: boolean; image: string | null; blurb?: string | null;
+  source_url: string; has_profile: boolean; image: string | null; card_image?: string | null; blurb?: string | null;
   icon?: { sprite: string; x: number; y: number } | null; arc_type?: string | null; stats?: Pair[] | null;
   effects?: string[] | null; stats_source?: string | null; notes?: { role?: string; story?: string; build?: string } | null;
   facts?: Record<string, string> | null; materials_url?: string | null;
