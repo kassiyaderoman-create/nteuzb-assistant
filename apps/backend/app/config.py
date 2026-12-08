@@ -124,7 +124,7 @@ def load_settings(env: dict[str, str] | None = None, dotenv: Path | None = None)
     if production and database_url.startswith("sqlite") and get("ALLOW_SQLITE_IN_PRODUCTION") != "1":
         problems.append("Use PostgreSQL in production (or set ALLOW_SQLITE_IN_PRODUCTION=1 for a single small VPS)")
 
-    site_url = get("SITE_URL", "https://nteuzb.netlify.app").rstrip("/")
+    site_url = get("SITE_URL", "https://nteuzb.kassiyaderoman.workers.dev").rstrip("/")
     mini_app_url = get("MINI_APP_URL").rstrip("/")
     public_base_url = get("PUBLIC_BASE_URL", "http://localhost:8000").rstrip("/")
     for name, value in (("SITE_URL", site_url), ("MINI_APP_URL", mini_app_url), ("PUBLIC_BASE_URL", public_base_url)):
