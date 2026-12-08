@@ -140,5 +140,16 @@ async def test_share_card_images_crop_wide_art_and_reject_unknown_items(client) 
     from apps.backend.app.api.media import render_card
     with Image.open(io.BytesIO(render_card(buffer.getvalue(), "character"))) as card:
         assert card.size == (600, 800) and card.getpixel((300, 400))[0] > 200, "crop keeps the character in the middle"
+    tall = Image.new("RGBA", (1024, 1024), (0, 0, 0, 0))
+    tall.paste((0, 200, 0, 255), (300, 0, 740, 1024))
+    buffer = io.BytesIO()
+    tall.crop((300, 0, 740, 1024)).save(buffer, "PNG")
+    with Image.open(io.BytesIO(render_card(buffer.getvalue(), "arc_card"))) as card:
+        assert card.size == (430, 1000) and card.getpixel((215, 500))[1] > 180, "arc card keeps its tall shape"
+    arc = (await client.get("/api/v1/search", params={"q": "umbrella", "limit": 1})).json()["results"]["arcs"][0]
+    if arc.get("image", "").endswith(".webp") and "/assets/arcs/" in arc["image"]:
+        assert arc["card_image"].endswith(arc["image"].rsplit("/", 1)[1]) and "/assets/arcs/cards/" in arc["card_image"]
+    arc_card = await client.get(f"/api/v1/media/arc/{arc['id']}.jpg")
+    assert arc_card.status == 200 and arc_card.headers["content-type"] == "image/jpeg"
     assert (await client.get("/api/v1/media/character/nobody.jpg")).status == 404
     assert (await client.get("/api/v1/media/user/adler.jpg")).status == 404
