@@ -106,7 +106,7 @@ GROUP_COMMAND_MENU = [("p", "Personajlar ro‘yxati (yoki /p Adler)"), ("a", "Ar
                       ("personaj", "Personaj: /personaj Adler"), ("arc", "Arc: /arc Umbrella"),
                       ("qidir", "Hamma joydan qidirish"), ("qollanma", "Qo‘llanmalar"),
                       ("versiya", "O‘yin versiyasi va bannerlar"), ("yordam", "Bot haqida")]
-GROUP_WELCOME = ("👋 Salom! Men <b>NTEUZB Assistant</b> — Neverness to Everness bo‘yicha o‘zbekcha yordamchi.\n\n"
+GROUP_WELCOME = ("👋 Salom! Men <b>Akane Rin</b> — NTEUZB jamoasining Neverness to Everness bo‘yicha o‘zbekcha yordamchisi.\n\n"
                  "<b>Guruhda buyruqlar:</b>\n"
                  "/p — personajlar ro‘yxati, bittasini tanlang (yoki /p Adler)\n"
                  "/a — Arclar ro‘yxati (yoki /a Umbrella)\n"
@@ -328,7 +328,7 @@ class BotApp:
     async def _welcome(self, chat_id: int, user: dict[str, Any], is_new: bool) -> None:
         name = E(user.get("first_name") or "do‘stim")
         intro = (f"Assalomu alaykum, <b>{name}</b>! 👋\n\n" if is_new else f"Yana xush kelibsiz, <b>{name}</b>! 👋\n\n")
-        text = (intro + "<b>NTEUZB Assistant</b> — Neverness to Everness o‘yinchilari uchun o‘zbekcha yordamchi.\n\n"
+        text = (intro + "Men <b>Akane Rin</b> — NTEUZB jamoasining Neverness to Everness o‘yinchilari uchun o‘zbekcha yordamchisi.\n\n"
                 "Bu yerda yangiliklar, tasdiqlangan promokodlar, personajlar, Arc katalogi, qo‘llanmalar va videolar bor. "
                 "Sevimlilaringizni saqlang va yangi promokodlar haqida birinchi bo‘lib xabar oling.\n\n"
                 "⌨️ Bo‘limlar pastdagi tugmalarda. Videolar, sozlamalar va yordam — «🏠 Menyu»da. "
@@ -810,13 +810,13 @@ class BotApp:
         results = [self._promo_article(item) for item in groups.get("promocodes", [])]
         for c in groups.get("characters", []):
             meta = " · ".join(x for x in (f"{c['rank']} daraja" if c.get("rank") else "", c.get("element") or "") if x)
-            body = f"🧑‍🎤 <b>{E(c['name'])}</b>\n{E(meta)}\n\nProfil, jihozlash va Arc tavsiyalari — NTEUZB Assistant’da."
+            body = f"🧑‍🎤 <b>{E(c['name'])}</b>\n{E(meta)}\n\nProfil, jihozlash va Arc tavsiyalari — Akane Rin botida."
             card = self._card("character", c["id"]) if c.get("image") else None
             results.append(self._article("c:" + c["id"], c["name"], meta or "Personaj", body, thumb=card,
                                          preview=card, buttons=[self._share_button("c_" + c["id"])]))
         for a in groups.get("arcs", []):
             meta = " · ".join(x for x in (f"{a['rank']} daraja" if a.get("rank") else "", a.get("arc_type") or "") if x)
-            body = f"🗡 <b>{E(a['name'])}</b>\n{E(meta)}\n\nKimga mos va xususiyatlari — NTEUZB Assistant’da."
+            body = f"🗡 <b>{E(a['name'])}</b>\n{E(meta)}\n\nKimga mos va xususiyatlari — Akane Rin botida."
             results.append(self._article("a:" + a["id"], "🗡 " + a["name"], meta or "Arc", body, thumb=a.get("image"),
                                          buttons=[self._share_button("a_" + a["id"])]))
         for g in groups.get("guides", []):

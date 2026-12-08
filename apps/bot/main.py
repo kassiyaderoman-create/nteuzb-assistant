@@ -50,10 +50,10 @@ class Dispatcher:
             await self.bot.handle_update(update)
 
 
-BOT_DESCRIPTION = ("Neverness to Everness o‘yinchilari uchun o‘zbekcha yordamchi: yangiliklar, tasdiqlangan promokodlar, "
+BOT_DESCRIPTION = ("Salom, men Akane Rin! 👋 Neverness to Everness o‘yinchilari uchun o‘zbekcha yordamchi: yangiliklar, tasdiqlangan promokodlar, "
                    "personajlar, Arc katalogi, qo‘llanmalar va videolar. Yangi promokod chiqsa, birinchi bo‘lib xabar olasiz.\n\n"
                    "Boshlash uchun «Start» tugmasini bosing.")
-BOT_SHORT_DESCRIPTION = "NTE o‘zbekcha yordamchi: yangiliklar, promokodlar, personajlar va qo‘llanmalar."
+BOT_SHORT_DESCRIPTION = "Akane Rin — NTE o‘zbekcha yordamchi: yangiliklar, promokodlar, personajlar va qo‘llanmalar."
 
 
 async def configure(telegram: TelegramApi, settings: BotSettings) -> None:
