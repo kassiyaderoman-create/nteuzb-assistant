@@ -126,7 +126,9 @@ export function ArcDetail({id}: { id: string }) {
   return (
     <article className="stack detail">
       <div className="profile-hero">
-        <Img src={arc.image} className="profile-img square" alt={arc.name} />
+        {arc.card_image
+          ? <Img src={arc.card_image} fallback={arc.image} className="profile-img arc-card" alt={arc.name} />
+          : <Img src={arc.image} className="profile-img square" alt={arc.name} />}
         <div className="profile-head"><RankBadge rank={arc.rank} /><h1>{arc.name}</h1>
           {arc.arc_type ? <p className="muted">{arc.arc_type}</p> : null}<FavButton type="arc" id={arc.id} title={arc.name} /></div>
       </div>
