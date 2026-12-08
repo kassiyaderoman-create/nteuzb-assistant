@@ -312,7 +312,7 @@ async function contentView(root, kind = "promos", flash = "") {
   const tabs = h("div", {class: "tabs"}, meta.kinds.map(item =>
     h("button", {"aria-pressed": String(item.id === kind), onclick: () => contentView(root, item.id)}, item.label)));
   put(root, h("h1", {}, "Kontent boshqaruvi"),
-    h("p", {class: "muted"}, "O‘zgarishlar to‘g‘ridan-to‘g‘ri saytning Netlify Blobs xotirasiga yoziladi va sayt, bot hamda Mini App’da darhol ko‘rinadi."),
+    h("p", {class: "muted"}, "O‘zgarishlar to‘g‘ridan-to‘g‘ri saytning bazasiga (Cloudflare) yoziladi va sayt, bot hamda Mini App’da darhol ko‘rinadi."),
     meta.writes_enabled ? null : h("div", {class: "notice error"}, "CONTENT_API_SECRET sozlanmagan — kontentni yozib bo‘lmaydi."),
     tabs, message);
   if (!meta.writes_enabled) return;
@@ -467,6 +467,9 @@ async function feedbackView(root, status = "new", page = 1) {
     pager(data, (next) => feedbackView(root, status, next)));
 }
 
+// The website's sync jobs run in GitHub Actions (the site lives on Cloudflare); "Run workflow" there starts one now.
+const SITE_SYNC_URL = "https://github.com/kassiyaderoman-create/nteuzb/actions/workflows/sync.yml";
+
 async function syncView(root) {
   const data = await api("/sync-jobs");
   const message = h("div");
@@ -474,11 +477,12 @@ async function syncView(root) {
   put(root, h("h1", {}, "Sinxronizatsiya markazi"), message,
     data.site_error ? h("div", {class: "notice error"}, data.site_error) : null,
     h("div", {class: "card"}, table([
-      ["Vazifa", job => job.label], ["Qayerda", job => job.where === "website" ? "Netlify sayt" : "Backend"],
+      ["Vazifa", job => job.label], ["Qayerda", job => job.where === "website" ? "Sayt (GitHub Actions, har 30 daqiqa)" : "Backend"],
       ["Oxirgi ishga tushish", job => fmtDate(siteJobs.get(job.id)?.startedAt)],
       ["Oxirgi muvaffaqiyat", job => fmtDate(siteJobs.get(job.id)?.lastSuccessAt)],
       ["Holat", job => { const s = siteJobs.get(job.id); return s ? pill(s.ok ? "ok" : "xato", s.ok ? "ok" : "bad") : "—"; }],
-      ["", job => can("sync.run") ? h("button", {onclick: async (event) => busy(event.currentTarget, async () => {
+      ["", job => job.where === "website" ? h("a", {href: SITE_SYNC_URL, target: "_blank", rel: "noopener"}, "GitHub’da ishga tushirish ↗")
+        : can("sync.run") ? h("button", {onclick: async (event) => busy(event.currentTarget, async () => {
         try {
           const result = await api(`/sync-jobs/${job.id}/run`, {method: "POST"});
           notice(message, result.ok ? "success" : "error", `${job.label}: ${result.ok ? "bajarildi" : "xato"}`);
