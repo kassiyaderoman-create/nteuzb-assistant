@@ -39,6 +39,11 @@ async function raw<T>(path: string, init: RequestInit = {}, auth = false): Promi
   return data as T;
 }
 
+/** Share-card picture made by the API (sharp arc card art, with the icon as its own fallback). */
+export function mediaUrl(kind: "character" | "arc", id: string): string {
+  return base + "/api/v1/media/" + kind + "/" + encodeURIComponent(id) + ".jpg";
+}
+
 export function hasTelegramIdentity(): boolean {
   return initData().length > 0;
 }
